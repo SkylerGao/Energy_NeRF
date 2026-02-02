@@ -1,0 +1,168 @@
+# 参数配置
+system:
+    data:
+        # Blender, Mipnerf360
+        # 数据集根目录
+
+        ############### Blender ###############
+        data_type: 'Blender'
+        root_data: '/home/A_DataSets0/nerf_synthetic'
+        data_name: 'lego'
+
+        ############### Mipnerf360 ###############
+        # data_type: 'Mipnerf360'
+        # root_data: '/home/A_DataSets2/360_v2'
+        # data_name: 'treehill'
+
+        ############### 2D Alignment ###############
+        # data_type: 'Alignment'
+        # root_data: 'B_dataset/2D_Alignment'
+        # data_name: 'cat.jpg'
+
+        # data seed
+        seed: 42
+        
+    Blender_params:
+        near: 2.0
+        far: 6.0
+        rgb_mult: 1.0
+        intr_mult: 0.01
+        dist_mult: 0.005
+        hash_mult: 10
+
+    Mipnerf360_params:
+        near: 0.2
+        far: 10000000.0
+        # ZipNeRF中公式6里的lamda
+        bijection_lamda: -1.5
+        scale_factor: 8
+        test_frames: 100
+        rgb_mult: 1.0
+        intr_mult: 0.01
+        dist_mult: 0.001
+        hash_mult: 0.1
+
+    device:
+        dev: 'cuda'
+
+    train_params:
+        epoch: 100
+        lr_max: 0.005
+        lr_min: 0.001
+        batch: 10000
+        # "cycle" 或者 "decay"
+        # cycle表示按照三角函数方式循环变换学习率
+        # decay表示学习率逐步下降
+        opt_type: 'cycle' 
+        weight_decay: 0.0004
+        sample_numb: 256
+
+    test_params:
+        # test model file
+        nerf_model_name: "/home/gaoyu/Energy_NeRF/results/train_weights/lego/2026-02-02-03-19-39.ckpt/lego-EPOCH-99-2026-02-02-03-19-39.ckpt"
+        batch: 10000
+    
+    # train/test rendering save path
+    out_params:
+        root_out: './results'
+        val_path: './val_rendered'
+        test_pth: './test_rendered'
+        weight_pth: './train_weights'
+    
+    log_params:
+        logpath: './log'
+    
+    tensorboard_params:
+        tb_pth: './tensorboard'
+        # delete old files
+        del_mode: False
+
+# NeRF config
+model:
+    ############## proposal start ##############
+    # 列表长度表示用几轮proposal策略
+    density:
+        # 哈希网格的层数，INGP论文中的L 
+        numb_lv: 12
+        # 哈希网格中的特征宽度，INGP论文中的F 
+        dime_lv: 2
+        # 每一层的哈希网格分辨率的倍数
+        scal_lv: 2
+        # 最低层哈希表的分辨率
+        base_rs: 16
+        # 每一层哈希网格特征长度对2的对数
+        log2_sz: 24
+        # 体密度的mlp宽度
+        widt_mlp: 128
+        # 体密度的mlp深度
+        dept_mlp: 3
+
+    colors:
+        # 哈希网格的层数，INGP论文中的L
+        numb_lv: 12
+        # 哈希网格中的特征宽度，INGP论文中的F
+        dime_lv: 2
+        # 每一层的哈希网格分辨率的倍数
+        scal_lv: 2
+        # 最低层哈希表的分辨率
+        base_rs: 16
+        # 每一层哈希网格特征长度对2的对数
+        log2_sz: 24
+        # 体密度的mlp宽度
+        widt_mlp: 128
+        # 体密度的mlp深度
+        dept_mlp: 3
+        # 方向信息的的编码宽度
+        emb_freqs_dir: 5
+    
+    ############## 2D iNGP ##############
+    Alignment_hash:
+        # 哈希网格的层数，INGP论文中的L
+        num_level: [5]
+        # 哈希网格中的特征宽度，INGP论文中的F
+        level_dim: [2]
+        # 每一层的哈希网格分辨率的倍数
+        level_scale: [2]
+        # 最低层哈希表的分辨率
+        base_resolution: [16]
+        # 每一层哈希网格特征长度对2的对数
+        log2_hashmap_size: [18]
+
+   # 注意，Alignment是独立的实验，具有独立的参数
+    Alignment_params:
+        # H: Homography 或者 R: Rigid
+        align_type: "R"
+        fix_first: True
+        calib_pts: True
+        # 是否添加旋转噪声
+        add_rot: True
+        # 是否添加平移噪声
+        add_trans: True
+        # 框框的颜色
+        box_colors: [[255,0,0], [64,175,255], [147,20,255], [255,215,0], [0,255,0]]
+        patch_numb: 5
+        calib_pts_numb: 5
+        save_step_2D: 500
+        patch_h: 250
+        patch_w: 250
+        # 测试的step
+        align_total_step: 5000
+        # 学习速率
+        align_lr: 0.005
+        # 是否使用BARF
+        use_BARF: False
+        use_Energy: True
+        # BARF
+        start: 0.0
+        end: 0.6
+        # 旋转方向的噪声
+        theta_min: -60.
+        theta_max: +60.
+        # 平移方向的噪声
+        trans_min: -0.2
+        trans_max: +0.2
+        # SVD能量分解的函数
+        svd_st: 0.0
+        svd_ed: 0.5
+        svd_fh: 0.8
+
