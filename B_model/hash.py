@@ -330,17 +330,20 @@ class RGB_Grids(nn.Module):
 
         return offsets, idx, resolutions, embeddings
 
-class Dens_Mask():
+class Dens_Mask(nn.Module):
     def __init__(self, system_param):
+        super(Dens_Mask, self).__init__()
         self.system_param = system_param
         self.device = self.system_param['device_type']
         # 体素网格分辨率
-        self.xyz_min = torch.tensor([[-1., -1., -1.]], device = self.device)
-        self.xyz_max = torch.tensor([[ 1.,  1.,  1.]], device = self.device)
+        self.register_buffer('xyz_min', torch.tensor([[-1., -1., -1.]], device=self.device))
+        self.register_buffer('xyz_max', torch.tensor([[ 1.,  1.,  1.]], device=self.device))
         self.occ_size = 256
-        self.thr = 0.0001
+        self.thr = 0.005
         self.decay = 0.90
-        self.occ = torch.ones((self.occ_size, self.occ_size, self.occ_size), device=self.device, dtype=torch.float32)
+        self.register_buffer('occ', torch.ones((self.occ_size, self.occ_size, self.occ_size),
+                                               device=self.device,
+                                               dtype=torch.float32))
 
     @torch.no_grad()
     def xyz_to_ijk(self, xyz):
@@ -360,9 +363,8 @@ class Dens_Mask():
         ijk = self.xyz_to_ijk(xyz)
         # EMA 衰减
         self.occ.mul_(self.decay)
-        # 写入命中分数：用 alpha 的一个压缩版本（避免噪声太容易点亮）
+        # 写入命中分数：保留连续alpha，避免早期硬阈值把噪声体素永久点亮
         score = a
-        # 也可以用更“硬”的：score = (a > 0.01).float()
         # 对体素做 max 更新
         x, y, z = ijk[:,0], ijk[:,1], ijk[:,2]
         cur = self.occ[x, y, z]

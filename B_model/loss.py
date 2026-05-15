@@ -14,11 +14,21 @@ class Loss_function():
         self.intr_mult = self.sys_param["intr_mult"]
         self.dist_mult = self.sys_param["dist_mult"]
         self.hash_mult = self.sys_param["hash_mult"]
+        self.coarse_rgb_mult = float(self.sys_param.get("coarse_rgb_mult", 0.0))
+        self.opacity_mult = float(self.sys_param.get("opacity_mult", 0.0))
+        self.weight_entropy_mult = float(self.sys_param.get("weight_entropy_mult", 0.0))
+        self.dist_start_step = int(self.sys_param.get("dist_start_step", 0))
+        self.opacity_start_step = int(self.sys_param.get("opacity_start_step", 0))
+        self.weight_entropy_start_step = int(self.sys_param.get("weight_entropy_start_step", 0))
     
     # 计算损失
     def forward(self, results, cur_step, tblogger):
         # rgb损失
         self.loss_rgb = self.get_rgbs_loss(results)
+        if self.coarse_rgb_mult > 0.0 and "coarse_pd_rgbs" in results and "gt_rgbs" in results:
+            self.loss_coarse_rgb = F.mse_loss(results["coarse_pd_rgbs"], results["gt_rgbs"])
+        else:
+            self.loss_coarse_rgb = self.loss_rgb * 0.0
 
         # Distortion loss（抑制 floater / 厚雾）
         if ("dist_weights" in results) and ("dist_ray_id" in results) and ("dist_z_vals" in results):
@@ -26,8 +36,25 @@ class Loss_function():
         else:
             self.loss_dist = self.loss_rgb * 0.0
 
-        # 总损失：RGB + Distortion（其余项按需再加）
-        self.loss_final = self.rgb_mult * self.loss_rgb + self.dist_mult * self.loss_dist
+        if self.opacity_mult > 0.0 and "opacity" in results:
+            self.loss_opacity = ((1.0 - results["opacity"]) ** 2).mean()
+        else:
+            self.loss_opacity = self.loss_rgb * 0.0
+
+        if self.weight_entropy_mult > 0.0 and ("dist_weights" in results) and ("dist_ray_id" in results):
+            self.loss_weight_entropy = self.get_weight_entropy_loss(results)
+        else:
+            self.loss_weight_entropy = self.loss_rgb * 0.0
+
+        # 总损失：RGB + Distortion + 可选不透明度约束。
+        dist_mult = self.dist_mult if cur_step >= self.dist_start_step else 0.0
+        opacity_mult = self.opacity_mult if cur_step >= self.opacity_start_step else 0.0
+        weight_entropy_mult = self.weight_entropy_mult if cur_step >= self.weight_entropy_start_step else 0.0
+        self.loss_final = (self.rgb_mult * self.loss_rgb +
+                           self.coarse_rgb_mult * self.loss_coarse_rgb +
+                           dist_mult * self.loss_dist +
+                           opacity_mult * self.loss_opacity +
+                           weight_entropy_mult * self.loss_weight_entropy)
              
         # # 正则项损失，约束floater
         # self.loss_dist = self.get_distortion_loss(results)
@@ -37,11 +64,13 @@ class Loss_function():
         # self.loss_final = self.rgb_mult*self.loss_rgb + self.intr_mult*self.loss_inter +\
         #              self.dist_mult*self.loss_dist + self.hash_mult*self.loss_hash
         
-        # if tblogger is not None:
-        #     tblogger.add_scalar("Loss/RGB_Loss", self.loss_rgb, cur_step)
-        #     tblogger.add_scalar("Loss/RGB_Sigma", self.loss_inter, cur_step)
-        #     tblogger.add_scalar("Loss/RGB_Dist", self.loss_dist, cur_step)
-        #     tblogger.add_scalar("Loss/RGB_Hash", self.loss_hash, cur_step)
+        if tblogger is not None:
+            tblogger.add_scalar("Loss/RGB", self.loss_rgb, cur_step)
+            tblogger.add_scalar("Loss/CoarseRGB", self.loss_coarse_rgb, cur_step)
+            tblogger.add_scalar("Loss/Distortion", self.loss_dist, cur_step)
+            tblogger.add_scalar("Loss/Opacity", self.loss_opacity, cur_step)
+            tblogger.add_scalar("Loss/WeightEntropy", self.loss_weight_entropy, cur_step)
+            tblogger.add_scalar("Loss/Total", self.loss_final, cur_step)
                 
         return self.loss_final
 
@@ -103,7 +132,7 @@ class Loss_function():
         pd_rgbs = inputs_results["pd_rgbs"]
         
         return F.mse_loss(pd_rgbs, gt_rgbs)
-    
+
     def get_reprojection_loss(self, inputs_results):
         gt_pts = inputs_results["gt_pts"]
         pd_pts = inputs_results["pd_pts"]     
@@ -145,7 +174,11 @@ class Loss_function():
         if w.numel() == 0 or nrays == 0:
             return w.sum() * 0.0
 
-        dt = float(inputs_results["dist_dt"])
+        dt = inputs_results["dist_dt"]
+        if torch.is_tensor(dt):
+            dt = dt.view(-1).to(device=w.device, dtype=w.dtype)
+        else:
+            dt = torch.full_like(w, float(dt))
 
         # Per-ray totals
         tot_w = segment_coo(w, ray_id, out=torch.zeros([nrays], device=w.device, dtype=w.dtype), reduce='sum')
@@ -182,6 +215,25 @@ class Loss_function():
         second = 2.0 * w * (sufWt - t * sufW)
 
         return (first + second).sum() / float(nrays)
+
+    def get_weight_entropy_loss(self, inputs_results):
+        w = inputs_results["dist_weights"].view(-1)
+        ray_id = inputs_results["dist_ray_id"].view(-1).long()
+        nrays = int(inputs_results["dist_nrays"])
+        if w.numel() == 0 or nrays == 0:
+            return w.sum() * 0.0
+
+        tot_w = segment_coo(w, ray_id, out=torch.zeros([nrays], device=w.device, dtype=w.dtype), reduce='sum')
+        valid = tot_w[ray_id] > 1e-6
+        if valid.sum() == 0:
+            return w.sum() * 0.0
+
+        p = w[valid] / tot_w[ray_id[valid]].clamp_min(1e-6)
+        entropy = -p * torch.log(p.clamp_min(1e-8))
+        per_ray = segment_coo(entropy, ray_id[valid],
+                              out=torch.zeros([nrays], device=w.device, dtype=w.dtype),
+                              reduce='sum')
+        return per_ray.mean()
     
     # 暂时不知道啥损失，先算
     def get_hash_decay_loss(self, inputs_results):
@@ -289,7 +341,8 @@ class Energy_SVD(object):
         self.img_h, self.img_w = self.gt_images.shape[2], self.gt_images.shape[3]
         # 需要保持的前N个等级
         self.keep_lv = 1
-        # 需要渐进学习的top_k能量等级
+        # 需要渐进学习的top_k能量等级sdddddd
+        # self.top_lv = 300
         self.top_lv = 15
         # log模式下的一些超参数，控制Log曲线的陡峭和增长程度
         self.log_x_s = 0.5
@@ -299,7 +352,16 @@ class Energy_SVD(object):
         self.log_max = math.log10(self.log_x_e)
         #  进行图像的SVD分解，拆分成三个部分
         self.bU_all, self.bS_all, self.bVt_all = self.svd_decompose()
-
+        # print(self.bS_all, self.bS_all.shape, "Dsdsd")
+        # exit()
+        
+        # bs_cat = self.bS_all.mean(dim=1)
+        # print((bs_cat[1,:-1] - bs_cat[1,1:])[:10])
+        # print((bs_cat[2,:-1] - bs_cat[2,1:])[:10])
+        # print((bs_cat[3,:-1] - bs_cat[3,1:])[:10])
+        # print((bs_cat[4,:-1] - bs_cat[4,1:])[:10])
+        # exit()
+        
     # 计算SVD分解
     # gt_images: [B, 3, h, w]
     def svd_decompose(self):
@@ -323,6 +385,7 @@ class Energy_SVD(object):
         cat_w = torch.zeros([min(self.img_h, self.img_w)], device=self.device)
         # 保留指定等级的lv
         cat_w[:keep_lv] = 1.0
+
         # lv1-lvn
         cat_w[keep_lv:(range_lv + keep_lv)] = main_w
 
@@ -336,7 +399,7 @@ class Energy_SVD(object):
             mask_noise = torch.ones([self.img_h - range_lv - keep_lv], device=self.device)
             mask_noise = mask_noise * noise_w
             cat_w[(range_lv + keep_lv):] = mask_noise.clamp(min=0,max=1)
-
+        
         # [min(img_h, img_w)]
         return cat_w
     
@@ -354,6 +417,21 @@ class Energy_SVD(object):
         control_images = w_bU @ torch.diag_embed(w_bS) @ w_bVt
         control_images = control_images.clamp(min=0.0, max=1.0)
         # # [N, 3, H, W]
-        # control_images = control_images.reshape(2, 3, -1).permute(0, 2, 1)
+        # control_images = control_images.reshape(2, 3, -1).permute(0, 2, 1ff)
 
         return control_images
+
+    # 计算拐点能量等级
+    def estimate_Energy_level(delta_rot_deg, delta_trans, img_scale=1.0):
+        """
+        delta_rot_deg: 最大旋转误差（degree）
+        delta_trans: 最大平移误差（单位长度）
+        img_scale: 图像尺度（比如 1 或 255）
+        """
+        # 旋转转弧度
+        delta_rot = delta_rot_deg * math.pi / 180.0
+        
+        # 经验组合（可以调权重）
+        E = img_scale * (delta_rot + delta_trans)
+        
+        return E

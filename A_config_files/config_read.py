@@ -41,26 +41,52 @@ class Load_config():
             self.system_info['seed'] = cfg_info['system']['data']['seed']
             self.system_info['tb_pth'] = cfg_info['system']['tensorboard_params']['tb_pth'] 
             self.system_info['tb_del'] = cfg_info['system']['tensorboard_params']['del_mode'] 
+            mip_scene_override = {}
+            mip_model_override = {}
+            if self.system_info['data_type'] == 'Mipnerf360':
+                mip_scene_override = cfg_info['system'].get('Mipnerf360_scene_overrides', {}).get(self.data_name, {})
+                if 'seed' in mip_scene_override:
+                    self.system_info['seed'] = mip_scene_override['seed']
+                mip_model_override = dict(cfg_info['system'].get('Mipnerf360_model_overrides', {}))
+                scene_model_override = mip_scene_override.get('model', {})
+                for key, value in scene_model_override.items():
+                    mip_model_override.setdefault(key, {}).update(value)
             
             ################# Data Param #####################
             if self.system_info['data_type'] == 'Blender':
-                self.system_info['blender_near'] = cfg_info['system']['Blender_params']['near']
-                self.system_info['blender_far'] = cfg_info['system']['Blender_params']['far']
-                self.system_info['rgb_mult'] = cfg_info['system']['Blender_params']['rgb_mult']
-                self.system_info['intr_mult'] = cfg_info['system']['Blender_params']['intr_mult']
-                self.system_info['dist_mult'] = cfg_info['system']['Blender_params']['dist_mult']
-                self.system_info['hash_mult'] = cfg_info['system']['Blender_params']['hash_mult'] 
+                blender_params = dict(cfg_info['system']['Blender_params'])
+                scene_overrides = cfg_info['system'].get('Blender_scene_overrides', {})
+                blender_params.update(scene_overrides.get(self.data_name, {}))
+                self.system_info['blender_near'] = blender_params['near']
+                self.system_info['blender_far'] = blender_params['far']
+                self.system_info['rgb_mult'] = blender_params['rgb_mult']
+                self.system_info['intr_mult'] = blender_params['intr_mult']
+                self.system_info['dist_mult'] = blender_params['dist_mult']
+                self.system_info['hash_mult'] = blender_params['hash_mult']
 
             elif self.system_info['data_type'] == 'Mipnerf360':
-                self.system_info['mipnerf360_near'] = cfg_info['system']['Mipnerf360_params']['near']
-                self.system_info['mipnerf360_far'] = cfg_info['system']['Mipnerf360_params']['far'] 
-                self.system_info['scale_factor'] = cfg_info['system']['Mipnerf360_params']['scale_factor']
-                self.system_info['test_frames'] = cfg_info['system']['Mipnerf360_params']['test_frames']
-                self.system_info['bijection_lamda'] = cfg_info['system']['Mipnerf360_params']['bijection_lamda']
-                self.system_info['rgb_mult'] = cfg_info['system']['Mipnerf360_params']['rgb_mult']
-                self.system_info['intr_mult'] = cfg_info['system']['Mipnerf360_params']['intr_mult']
-                self.system_info['dist_mult'] = cfg_info['system']['Mipnerf360_params']['dist_mult']
-                self.system_info['hash_mult'] = cfg_info['system']['Mipnerf360_params']['hash_mult']
+                mip_params = dict(cfg_info['system']['Mipnerf360_params'])
+                mip_params.update(mip_scene_override.get('params', {}))
+                self.system_info['mipnerf360_near'] = mip_params['near']
+                self.system_info['mipnerf360_far'] = mip_params['far'] 
+                self.system_info['scale_factor'] = mip_params['scale_factor']
+                self.system_info['test_frames'] = mip_params['test_frames']
+                self.system_info['holdout_every'] = mip_params.get('holdout_every', 8)
+                self.system_info['bijection_lamda'] = mip_params['bijection_lamda']
+                self.system_info['contract_mip360'] = mip_params.get('contract_mip360', False)
+                self.system_info['contract_far'] = mip_params.get('contract_far', 4.0)
+                self.system_info['contract_inner_ratio'] = mip_params.get('contract_inner_ratio', 0.5)
+                self.system_info['mip360_field_mode'] = mip_params.get('mip360_field_mode', 'single')
+                self.system_info['mip360_sampling'] = mip_params.get('mip360_sampling', 'linear')
+                self.system_info['bg_color'] = mip_params.get('bg_color', 1.0)
+                self.system_info['opacity_mult'] = mip_params.get('opacity_mult', 0.0)
+                self.system_info['use_rgb_hash'] = mip_params.get('use_rgb_hash', False)
+                self.system_info['rgb_hash_mode'] = mip_params.get('rgb_hash_mode', 'add')
+                self.system_info['run_tag'] = mip_params.get('run_tag', '')
+                self.system_info['rgb_mult'] = mip_params['rgb_mult']
+                self.system_info['intr_mult'] = mip_params['intr_mult']
+                self.system_info['dist_mult'] = mip_params['dist_mult']
+                self.system_info['hash_mult'] = mip_params['hash_mult']
             
             elif self.system_info['data_type'] == 'Alignment':
                 self.system_info['align_type'] = cfg_info['system']['Alignment_params']['align_type']
@@ -99,36 +125,123 @@ class Load_config():
                 pass
 
             ################# Train Param #####################
-            self.system_info["batch"] = cfg_info['system']['train_params']['batch']
-            self.system_info["epoch"] = cfg_info['system']['train_params']['epoch']
-            self.system_info["opt_type"] = cfg_info['system']['train_params']['opt_type']
-            self.system_info["opt_lr_max"] = cfg_info['system']['train_params']['lr_max']
-            self.system_info["opt_lr_min"] = cfg_info['system']['train_params']['lr_min']
-            self.system_info["opt_decay"] = cfg_info['system']['train_params']['weight_decay']
-            self.system_info["sample_numb"] = cfg_info['system']['train_params']['sample_numb']
+            train_params = dict(cfg_info['system']['train_params'])
+            train_params.update(mip_scene_override.get('train_params', {}))
+            self.system_info["batch"] = train_params['batch']
+            self.system_info["epoch"] = train_params['epoch']
+            self.system_info["opt_type"] = train_params['opt_type']
+            self.system_info["opt_lr_max"] = train_params['lr_max']
+            self.system_info["opt_lr_min"] = train_params['lr_min']
+            self.system_info["opt_decay"] = train_params['weight_decay']
+            self.system_info["sample_numb"] = train_params['sample_numb']
+            self.system_info["use_mask"] = train_params.get('use_mask', True)
+            self.system_info["steps_per_epoch"] = train_params.get('steps_per_epoch', 0)
+            self.system_info["num_workers"] = train_params.get('num_workers', 4)
+            self.system_info["val_every"] = train_params.get('val_every', 1)
+            self.system_info["save_every"] = train_params.get('save_every', 1)
+            self.system_info["save_last"] = train_params.get('save_last', True)
+            self.system_info["save_best"] = train_params.get('save_best', False)
+            self.system_info["full_eval_metrics"] = train_params.get('full_eval_metrics', False)
+            self.system_info["quiet"] = train_params.get('quiet', False)
+            self.system_info["lr_delay_steps"] = train_params.get('lr_delay_steps', 1500)
+            self.system_info["lr_delay_mult"] = train_params.get('lr_delay_mult', 1e-08)
             
             ################# Test Param #####################
-            self.system_info["test_batch"] = cfg_info['system']['test_params']['batch']
-            self.system_info['demo_ckpt'] = cfg_info['system']['test_params']['nerf_model_name']
+            test_params = dict(cfg_info['system']['test_params'])
+            test_params.update(mip_scene_override.get('test_params', {}))
+            self.system_info["test_batch"] = test_params['batch']
+            self.system_info['demo_ckpt'] = test_params['nerf_model_name']
 
             ################## Density Pipline #####################
-            self.system_info['d_numb_lv']  = cfg_info['model']['density']['numb_lv']
-            self.system_info['d_dime_lv']  = cfg_info['model']['density']['dime_lv']
-            self.system_info['d_scal_lv']  = cfg_info['model']['density']['scal_lv']
-            self.system_info['d_base_rs']  = cfg_info['model']['density']['base_rs']
-            self.system_info['d_log2_sz']  = cfg_info['model']['density']['log2_sz']
-            self.system_info['d_widt_mlp'] = cfg_info['model']['density']['widt_mlp']
-            self.system_info['d_dept_mlp'] = cfg_info['model']['density']['dept_mlp']
+            density_params = dict(cfg_info['model']['density'])
+            colors_params = dict(cfg_info['model']['colors'])
+            if self.system_info['data_type'] == 'Mipnerf360':
+                density_params.update(mip_model_override.get('density', {}))
+                colors_params.update(mip_model_override.get('colors', {}))
+
+            self.system_info['d_numb_lv']  = density_params['numb_lv']
+            self.system_info['d_dime_lv']  = density_params['dime_lv']
+            self.system_info['d_scal_lv']  = density_params['scal_lv']
+            self.system_info['d_base_rs']  = density_params['base_rs']
+            self.system_info['d_log2_sz']  = density_params['log2_sz']
+            self.system_info['d_widt_mlp'] = density_params['widt_mlp']
+            self.system_info['d_dept_mlp'] = density_params['dept_mlp']
 
             ################## Colors Pipline #####################
-            self.system_info['c_numb_lv']  = cfg_info['model']['colors']['numb_lv']
-            self.system_info['c_dime_lv']  = cfg_info['model']['colors']['dime_lv']
-            self.system_info['c_scal_lv']  = cfg_info['model']['colors']['scal_lv']
-            self.system_info['c_base_rs']  = cfg_info['model']['colors']['base_rs']
-            self.system_info['c_log2_sz']  = cfg_info['model']['colors']['log2_sz']
-            self.system_info['c_widt_mlp'] = cfg_info['model']['colors']['widt_mlp']
-            self.system_info['c_dept_mlp'] = cfg_info['model']['colors']['dept_mlp']
-            self.system_info["emb_freqs_dir"] = cfg_info['model']['colors']['emb_freqs_dir']
+            self.system_info['c_numb_lv']  = colors_params['numb_lv']
+            self.system_info['c_dime_lv']  = colors_params['dime_lv']
+            self.system_info['c_scal_lv']  = colors_params['scal_lv']
+            self.system_info['c_base_rs']  = colors_params['base_rs']
+            self.system_info['c_log2_sz']  = colors_params['log2_sz']
+            self.system_info['c_widt_mlp'] = colors_params['widt_mlp']
+            self.system_info['c_dept_mlp'] = colors_params['dept_mlp']
+            self.system_info["emb_freqs_dir"] = colors_params['emb_freqs_dir']
+
+            if self.system_info['data_type'] == 'Mipnerf360':
+                self.apply_mip360_env_overrides()
+
+    def env_override(self, key, env_name, cast):
+        raw_value = os.environ.get(env_name)
+        if raw_value is None or raw_value == "":
+            return
+        if cast is bool:
+            value = raw_value.lower() in ("1", "true", "yes", "on")
+        else:
+            value = cast(raw_value)
+        self.system_info[key] = value
+
+    def apply_mip360_env_overrides(self):
+        overrides = [
+            ("run_tag", "ENERF_RUN_TAG", str),
+            ("mip360_field_mode", "ENERF_MIP360_FIELD_MODE", str),
+            ("mip360_sampling", "ENERF_MIP360_SAMPLING", str),
+            ("mip360_proposal_samples", "ENERF_MIP360_PROPOSAL_SAMPLES", int),
+            ("contract_far", "ENERF_CONTRACT_FAR", float),
+            ("contract_inner_ratio", "ENERF_CONTRACT_INNER_RATIO", float),
+            ("bg_color", "ENERF_BG_COLOR", float),
+            ("coarse_rgb_mult", "ENERF_COARSE_RGB_MULT", float),
+            ("opacity_mult", "ENERF_OPACITY_MULT", float),
+            ("weight_entropy_mult", "ENERF_WEIGHT_ENTROPY_MULT", float),
+            ("dist_mult", "ENERF_DIST_MULT", float),
+            ("dist_start_step", "ENERF_DIST_START_STEP", int),
+            ("opacity_start_step", "ENERF_OPACITY_START_STEP", int),
+            ("weight_entropy_start_step", "ENERF_WEIGHT_ENTROPY_START_STEP", int),
+            ("use_rgb_hash", "ENERF_USE_RGB_HASH", bool),
+            ("rgb_hash_mode", "ENERF_RGB_HASH_MODE", str),
+            ("scale_factor", "ENERF_SCALE_FACTOR", int),
+            ("batch", "ENERF_BATCH", int),
+            ("sample_numb", "ENERF_SAMPLE_NUMB", int),
+            ("use_mask", "ENERF_USE_MASK", bool),
+            ("steps_per_epoch", "ENERF_STEPS_PER_EPOCH", int),
+            ("epoch", "ENERF_EPOCH", int),
+            ("opt_lr_max", "ENERF_LR_MAX", float),
+            ("opt_lr_min", "ENERF_LR_MIN", float),
+            ("lr_delay_steps", "ENERF_LR_DELAY_STEPS", int),
+            ("lr_delay_mult", "ENERF_LR_DELAY_MULT", float),
+            ("test_batch", "ENERF_TEST_BATCH", int),
+            ("d_log2_sz", "ENERF_D_LOG2_SZ", int),
+            ("d_dime_lv", "ENERF_D_DIM", int),
+            ("d_numb_lv", "ENERF_D_LEVELS", int),
+            ("d_scal_lv", "ENERF_D_SCALE", float),
+            ("d_base_rs", "ENERF_D_BASE_RES", int),
+            ("d_widt_mlp", "ENERF_D_WIDTH", int),
+            ("d_dept_mlp", "ENERF_D_DEPTH", int),
+            ("c_log2_sz", "ENERF_C_LOG2_SZ", int),
+            ("c_dime_lv", "ENERF_C_DIM", int),
+            ("c_numb_lv", "ENERF_C_LEVELS", int),
+            ("c_scal_lv", "ENERF_C_SCALE", float),
+            ("c_base_rs", "ENERF_C_BASE_RES", int),
+            ("c_widt_mlp", "ENERF_C_WIDTH", int),
+            ("c_dept_mlp", "ENERF_C_DEPTH", int),
+            ("density_bias", "ENERF_DENSITY_BIAS", float),
+            ("val_every", "ENERF_VAL_EVERY", int),
+            ("save_every", "ENERF_SAVE_EVERY", int),
+            ("save_best", "ENERF_SAVE_BEST", bool),
+            ("save_last", "ENERF_SAVE_LAST", bool),
+            ("quiet", "ENERF_QUIET", bool),
+        ]
+        for key, env_name, cast in overrides:
+            self.env_override(key, env_name, cast)
 
 
     # 将终端输入的信息进行合并存储
@@ -147,4 +260,4 @@ class Load_config():
         # 是否使用tensorboard
         system_info['tb_available'] = args.tensorboard
 
-        return system_info 
+        return system_info

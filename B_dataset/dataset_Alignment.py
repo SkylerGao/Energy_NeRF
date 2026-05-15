@@ -1,9 +1,6 @@
 import torch
 import logging
-import os
-import random
-import imageio
-import time
+import math
 import PIL
 
 import numpy as np
@@ -14,6 +11,8 @@ from torchvision import transforms as T
 from torchvision.transforms import functional as torchvision_F
 from B_utils import Patch_Func
 from PIL import Image
+from prettytable import PrettyTable
+
 
 class Patch_Rigid(object):
     def __init__(self, system_info):
@@ -80,6 +79,8 @@ class Patch_Rigid(object):
                                                                                                     self.add_rot, self.add_trans,
                                                                                                     self.patch_numb, 
                                                                                                     self.fix_first)
+        # 打印数据
+        self.table_show(noise_param)
         # 从原始图像中剪裁出来目标区域
         gt_patches = Patch_Func.cut_regions_from_images(self.img, 
                                                         grid_warp_norm,
@@ -122,6 +123,31 @@ class Patch_Rigid(object):
         
         return patch / 255.0  # 统一返回0-1范围
 
+    # 打印噪声数据
+    def table_show(self, se2_noise):
+        table = PrettyTable()
+        table.field_names = ["Index", "Tx", "Ty", "||T||", "Theta (rad)", "Theta (deg)"]
+        # 填充表格
+        for i, row in enumerate(se2_noise):
+            tx = row[0].item()
+            ty = row[1].item()
+            theta_rad = row[2].item()
+            theta_deg = math.degrees(theta_rad)      # 弧度 -> 角度
+            t_norm = math.sqrt(tx**2 + ty**2)        # 平移范数
+
+            table.add_row([
+                i,
+                f"{tx:.4f}",
+                f"{ty:.4f}",
+                f"{t_norm:.4f}",
+                f"{theta_rad:.4f}",
+                f"{theta_deg:.2f}"
+            ])
+                    
+        # 打印表格
+        print(table)
+        
+        
 if __name__ == "__main__":
     corners_image = Patch_Func.image_corners_norm_grids(360, 480)
     print(corners_image)

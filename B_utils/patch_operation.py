@@ -134,6 +134,7 @@ class Patch_Func:
                 warp_pert_theta = torch.zeros([1]).uniform_(r_min, r_max)
                 warp_pert_tt = torch.zeros([2]).uniform_(t_min, t_max)
                 warp_pert_cur = torch.cat([warp_pert_tt, warp_pert_theta], dim=0)
+                
             # 满足条件的参数存入容器
             rigid_pert_all += [torch.cat([warp_pert_tt, warp_pert_theta])]
             # 更新进度条

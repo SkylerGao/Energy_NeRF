@@ -82,7 +82,7 @@ __device__ uint32_t get_grid_index(
     if (stride > hashmap_size) 
     {
         // 通过哈希得到索引，不可避免的会出现一些碰撞
-        index = fast_hash<ft_dimen>(pos_grid);
+        index = fast_hash<in_dimen>(pos_grid);
     }
     // 因为哈希表格在存储的时候是一块连续的一维内存
     // (index % hashmap_size) 表示在哈希表的第几行

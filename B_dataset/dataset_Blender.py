@@ -18,12 +18,14 @@ class Blender(object):
                  data_root,
                  data_name,
                  data_near,
-                 data_far):
+                 data_far,
+                 mode=0):
         # 继承变量为类内变量
         self.data_root = data_root
         self.data_name = data_name
         self.near = data_near
         self.far = data_far
+        self.mode = mode
         self.transform = T.ToTensor()
         
         # 读取数据，dict中包含：
@@ -42,7 +44,10 @@ class Blender(object):
         # img_plane:[100/200, 640000, 2]
         self.rays_d_train, self.rays_o_train, self.radii_train, self.img_plane_train = self.get_rays_from_dict(self.dict_train)
         self.rays_d_val,   self.rays_o_val,   self.radii_val,   self.img_plane_val   = self.get_rays_from_dict(self.dict_val)
-        self.rays_d_test,  self.rays_o_test,  self.radii_test,  self.img_plane_test  = self.get_rays_from_dict(self.dict_test)
+        if self.mode == 1:
+            self.rays_d_test, self.rays_o_test, self.radii_test, self.img_plane_test = self.get_rays_from_dict(self.dict_test)
+        else:
+            self.rays_d_test, self.rays_o_test, self.radii_test, self.img_plane_test = None, None, None, None
         # rgbs:[100(train, val)/200(test), 640000, 3]
         self.rgbs_train, self.rgbs_val, self.rgbs_test = self.dict_train["rgbs"], self.dict_val["rgbs"], self.dict_test["rgbs"]
 
@@ -60,18 +65,28 @@ class Blender(object):
         fov_val,   img_pth_val,   pose_val, val_numb   = self.load_blender_json(val_json, self.data_root)
         # PCA
         cat_all_pose = torch.cat([pose_train, pose_val, pose_test], dim=0)
-        pca_all_pose, _ = self.transform_poses_pca(cat_all_pose)
-        pose_train = pca_all_pose[0:100]
-        pose_val   = pca_all_pose[100:200]
-        pose_test  = pca_all_pose[200:]
-        # 处理图片, RGBA转为RGB信息
+        pca_all_pose, _, pose_scale = self.transform_poses_pca(cat_all_pose)
+        self.near = self.near * pose_scale
+        self.far = self.far * pose_scale
+        train_end = train_numb
+        val_end = train_end + val_numb
+        pose_train = pca_all_pose[:train_end]
+        pose_val   = pca_all_pose[train_end:val_end]
+        pose_test  = pca_all_pose[val_end:]
+        # 处理图片, RGBA转为白底RGB信息；不返回alpha真值
         rgbs_train, train_h, train_w = self.preprocess_blender_images(img_pth_train)
-        rgbs_test, test_h, test_w  = self.preprocess_blender_images(img_pth_test)
         rgbs_val, val_h, val_w   = self.preprocess_blender_images(img_pth_val)
+        if self.mode == 1:
+            rgbs_test, test_h, test_w  = self.preprocess_blender_images(img_pth_test)
+        else:
+            rgbs_test, test_h, test_w = None, train_h, train_w
         # 视场角转内参矩阵
         intr_train, intr_train_inv = self.blender_fov_to_intrinsic(fov_train, train_h, train_w)
-        intr_test, intr_test_inv  = self.blender_fov_to_intrinsic(fov_test, test_h, test_w)
         intr_val, intr_val_inv   = self.blender_fov_to_intrinsic(fov_val, val_h, val_w)
+        if self.mode == 1:
+            intr_test, intr_test_inv = self.blender_fov_to_intrinsic(fov_test, test_h, test_w)
+        else:
+            intr_test, intr_test_inv = None, None
 
         # 所有数据进行保存
         # rgbs:[100, 800X800, 3]
@@ -131,16 +146,17 @@ class Blender(object):
         return pose_new
 
     # 处理Blender格式的数据图片
-    # RGBA变为RGB
+    # RGBA变为白底RGB；alpha只用于合成白色背景，不作为训练监督返回
     def preprocess_blender_images(self, img_path):
         rgbs_list = []
         for pth in img_path:
-            img = Image.open(pth)
+            img = Image.open(pth).convert("RGBA")
             img = self.transform(img)
             img_h, img_w = img.shape[1], img.shape[2]
             img = img.reshape(4, -1).permute(1, 0) # (h*w, 4) RGBA
-            img = img[:, :3]*img[:, -1:] + (1-img[:, -1:])
-            rgbs_list += [img]
+            alpha = img[:, -1:]
+            rgb = img[:, :3] * alpha + (1 - alpha)
+            rgbs_list += [rgb]
         rgbs_tensor = torch.stack(rgbs_list, 0)
 
         return rgbs_tensor, img_h, img_w
@@ -329,12 +345,7 @@ class Blender(object):
         poses_recentered[:, 3, :] = torch.tensor([0.0, 0.0, 0.0, 1.0]).repeat(poses_recentered.shape[0], 1)
         transform_mat = torch.diag(torch.tensor([scale_factor] * 3 + [1])) @ transform_mat
         
-        return poses_recentered, transform_mat
-
-
-
-
-
+        return poses_recentered, transform_mat, float(scale_factor)
 
 
 

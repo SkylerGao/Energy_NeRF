@@ -107,6 +107,8 @@ class Create_optimizer():
         self.decay = system_param["opt_decay"]
         self.each_epoch_step = system_param["each_epoch_step"]
         self.total_epoch = system_param["epoch"]
+        self.lr_delay_steps = int(system_param.get("lr_delay_steps", 1500))
+        self.lr_delay_mult = float(system_param.get("lr_delay_mult", 1e-08))
         
         logging.info('Current Optimizer Type: {}'.format(self.opt_type))
 
@@ -122,8 +124,8 @@ class Create_optimizer():
         elif self.opt_type == 'cycle':
             lr_kwargs = {
                 'max_steps': self.each_epoch_step*self.total_epoch,
-                'lr_delay_steps': 1500,
-                'lr_delay_mult': 1e-08,
+                'lr_delay_steps': self.lr_delay_steps,
+                'lr_delay_mult': self.lr_delay_mult,
             }
             self.lr_fn_main = lambda step: self.learning_rate_decay(step, lr_init=self.max_lr, lr_final=self.min_lr, **lr_kwargs)
             self.optimizer = torch.optim.RAdam(model.parameters(), lr=self.max_lr, eps=1e-15)

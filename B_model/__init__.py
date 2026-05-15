@@ -1,4 +1,4 @@
-from .zipnerf import ZipNeRF, ZipNeRF_2D
+from .enrf import ENRF, ENRF_2D
 from .mlp import Dens_MLP, RGB_MLP
 from .hash import Dens_Grids, GridEncoder2D, Dens_Mask
 from .encode import SinCosEmbedding

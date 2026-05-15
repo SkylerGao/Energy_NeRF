@@ -18,6 +18,7 @@ system:
         # data_type: 'Alignment'
         # root_data: 'B_dataset/2D_Alignment'
         # data_name: 'cat.jpg'
+        # data_name: 'alienware.jpg'
 
         # data seed
         seed: 42
@@ -31,16 +32,411 @@ system:
         hash_mult: 10
 
     Mipnerf360_params:
+        # 采样近裁剪面；PCA归一化坐标下的最小深度
         near: 0.2
+        # 原始Mip-NeRF 360远裁剪面很大；启用contract_mip360后实际训练远界由contract_far控制
         far: 10000000.0
-        # ZipNeRF中公式6里的lamda
+        # ZipNeRF中公式6里的lambda；保留给相关坐标变换/实验使用
         bijection_lamda: -1.5
+        # 是否启用Mip360无界场景contraction；True时远处点会压缩进hash网格，避免单位球裁掉远景
+        contract_mip360: True
+        # single: 一个hash里近远场共享容量；dual: 近场/远场各自一套hash，适合远景细节复杂场景
+        mip360_field_mode: 'single'
+        # 沿光线深度采样分布；linear均匀深度，sqrt温和偏近处，disparity强偏近处
+        mip360_sampling: 'linear'
+        # 多实验并行时用于区分输出目录；常规训练留空即可
+        run_tag: ''
+        # 启用contraction时的实际训练远界；PCA归一化坐标下沿光线采样到多远
+        contract_far: 12.0
+        # single-field contraction里近场占用的hash半径比例；值越小远场hash空间越大
+        contract_inner_ratio: 0.5
+        # 透明剩余量的背景颜色；1.0为白色，0.0为黑色
+        bg_color: 1.0
+        # 不透明度正则权重；较大可减少漏白，但远景树枝容易被压成雾
+        opacity_mult: 0.005
+        # 是否给颜色MLP使用独立RGB hash编码
+        use_rgb_hash: True
+        # RGB hash与density hash的组合方式；replace表示颜色只用RGB hash
+        rgb_hash_mode: 'replace'
+        # 图像降采样倍率；8表示使用images_8
         scale_factor: 8
-        test_frames: 100
+        # Mip-NeRF 360常规设置：每隔8张作为holdout测试视角
+        holdout_every: 8
+        # 额外绕场景中心渲染路径的帧数
+        test_frames: 120
+        # RGB重建损失权重
         rgb_mult: 1.0
+        # 预留的内参相关损失权重；当前Mip360主路径基本不使用
         intr_mult: 0.01
-        dist_mult: 0.001
+        # distortion loss权重；当前代码已使用归一化深度计算，通常0.00025-0.0015
+        dist_mult: 0.0005
+        # 预留hash正则权重；当前Mip360主路径基本不使用
         hash_mult: 0.1
+
+    # Mip360单独覆盖模型容量；基础model配置保留给Blender使用
+    Mipnerf360_model_overrides:
+        density:
+            numb_lv: 16
+            dime_lv: 4
+            scal_lv: 1.381912879967776
+            log2_sz: 20
+        colors:
+            numb_lv: 16
+            dime_lv: 4
+            scal_lv: 1.381912879967776
+            log2_sz: 21
+
+    # 只在data_type为Mipnerf360时生效；Blender分支不会读取这些覆盖项。
+    # 每个场景的params都显式保留同一套键，方便直接复制、对比和调参。
+    #
+    # params字段说明：
+    # near: 采样近裁剪面；PCA归一化坐标下的最小深度。
+    # far: 原始远裁剪面；启用contract_mip360后实际训练远界主要由contract_far控制。
+    # bijection_lamda: ZipNeRF公式中的lambda参数；保留给相关坐标变换/实验使用。
+    # contract_mip360: 是否启用Mip360无界场景contraction，避免远景被单位球裁掉。
+    # mip360_field_mode: single为近远场共享hash；dual为近场/远场各一套hash。
+    # mip360_sampling: 深度采样分布；linear均匀深度，sqrt温和偏近处，disparity强偏近处。
+    # run_tag: 输出目录后缀；常规训练留空，批量实验时用于区分结果。
+    # contract_far: contraction训练远界；PCA归一化坐标下沿光线采样到多远。
+    # contract_inner_ratio: single-field contraction中近场占用hash半径比例；越小远场空间越大。
+    # bg_color: 透明剩余量合成的背景颜色；1.0为白底，0.0为黑底。
+    # opacity_mult: 不透明度正则权重；较大可减少漏白，但远景树枝容易被压成雾。
+    # use_rgb_hash: 是否给颜色MLP使用独立RGB hash编码。
+    # rgb_hash_mode: RGB hash与density hash的组合方式；replace表示颜色只用RGB hash。
+    # scale_factor: 图像降采样倍率；8表示读取images_8。
+    # holdout_every: 验证/测试holdout间隔；8表示每8张取1张作为holdout。
+    # test_frames: 额外orbit测试路径的渲染帧数。
+    # rgb_mult: RGB重建损失权重。
+    # intr_mult: 预留的内参相关损失权重；当前Mip360主路径基本不使用。
+    # dist_mult: distortion loss权重；代码中已使用归一化深度计算，通常0.00025-0.0015。
+    # hash_mult: 预留hash正则权重；当前Mip360主路径基本不使用。
+    Mipnerf360_scene_overrides:
+        bicycle:
+            seed: 2
+            params:
+                near: 0.2
+                far: 10000000.0
+                bijection_lamda: -1.5
+                contract_mip360: True
+                mip360_field_mode: 'single'
+                mip360_sampling: 'linear'
+                run_tag: ''
+                contract_far: 12.0
+                contract_inner_ratio: 0.5
+                bg_color: 1.0
+                opacity_mult: 0.005
+                use_rgb_hash: True
+                rgb_hash_mode: 'replace'
+                scale_factor: 8
+                holdout_every: 8
+                test_frames: 120
+                rgb_mult: 1.0
+                intr_mult: 0.01
+                dist_mult: 0.0005
+                hash_mult: 0.1
+            train_params:
+                epoch: 25
+                batch: 4096
+                sample_numb: 1024
+                use_mask: False
+                lr_max: 0.0025
+                lr_min: 0.00025
+                steps_per_epoch: 1200
+                val_every: 1
+                save_every: 5
+                save_best: True
+                save_last: False
+            test_params:
+                nerf_model_name: "results/train_weights/bicycle/2026-05-14-17-26-51.ckpt/bicycle-EPOCH-24-2026-05-14-17-26-51.ckpt"
+                batch: 2048
+        bonsai:
+            seed: 2
+            params:
+                near: 0.2
+                far: 10000000.0
+                bijection_lamda: -1.5
+                contract_mip360: True
+                mip360_field_mode: 'single'
+                mip360_sampling: 'linear'
+                run_tag: ''
+                contract_far: 12.0
+                contract_inner_ratio: 0.5
+                bg_color: 1.0
+                opacity_mult: 0.005
+                use_rgb_hash: True
+                rgb_hash_mode: 'replace'
+                scale_factor: 8
+                holdout_every: 8
+                test_frames: 120
+                rgb_mult: 1.0
+                intr_mult: 0.01
+                dist_mult: 0.0005
+                hash_mult: 0.1
+            train_params:
+                epoch: 25
+                batch: 4096
+                sample_numb: 1024
+                use_mask: False
+                lr_max: 0.0025
+                lr_min: 0.00025
+                steps_per_epoch: 1200
+                val_every: 1
+                save_every: 5
+                save_best: True
+                save_last: False
+            test_params:
+                nerf_model_name: "results/train_weights/bonsai/2026-05-14-17-29-24.ckpt/bonsai-EPOCH-24-2026-05-14-17-29-24.ckpt"
+                batch: 2048
+        counter:
+            seed: 2
+            params:
+                near: 0.2
+                far: 10000000.0
+                bijection_lamda: -1.5
+                contract_mip360: True
+                mip360_field_mode: 'single'
+                mip360_sampling: 'linear'
+                run_tag: ''
+                contract_far: 12.0
+                contract_inner_ratio: 0.5
+                bg_color: 1.0
+                opacity_mult: 0.005
+                use_rgb_hash: True
+                rgb_hash_mode: 'replace'
+                scale_factor: 8
+                holdout_every: 8
+                test_frames: 120
+                rgb_mult: 1.0
+                intr_mult: 0.01
+                dist_mult: 0.0005
+                hash_mult: 0.1
+            train_params:
+                epoch: 25
+                batch: 4096
+                sample_numb: 1024
+                use_mask: False
+                lr_max: 0.0025
+                lr_min: 0.00025
+                steps_per_epoch: 1200
+                val_every: 1
+                save_every: 5
+                save_best: True
+                save_last: False
+            test_params:
+                nerf_model_name: "results/train_weights/counter/2026-05-14-17-49-44.ckpt/counter-EPOCH-24-2026-05-14-17-49-44.ckpt"
+                batch: 2048
+        garden:
+            params:
+                near: 0.2
+                far: 10000000.0
+                bijection_lamda: -1.5
+                contract_mip360: True
+                mip360_field_mode: 'single'
+                mip360_sampling: 'linear'
+                run_tag: ''
+                contract_far: 12.0
+                contract_inner_ratio: 0.5
+                bg_color: 1.0
+                opacity_mult: 0.005
+                use_rgb_hash: True
+                rgb_hash_mode: 'replace'
+                scale_factor: 8
+                holdout_every: 8
+                test_frames: 120
+                rgb_mult: 1.0
+                intr_mult: 0.01
+                dist_mult: 0.0005
+                hash_mult: 0.1
+            train_params:
+                epoch: 25
+                batch: 4096
+                sample_numb: 1024
+                use_mask: False
+                lr_max: 0.0025
+                lr_min: 0.00025
+                steps_per_epoch: 1200
+                val_every: 1
+                save_every: 5
+            test_params:
+                nerf_model_name: "results/train_weights/garden/2026-05-14-17-53-19.ckpt/garden-EPOCH-24-2026-05-14-17-53-19.ckpt"
+                batch: 2048
+        kitchen:
+            params:
+                near: 0.2
+                far: 10000000.0
+                bijection_lamda: -1.5
+                contract_mip360: True
+                mip360_field_mode: 'single'
+                mip360_sampling: 'linear'
+                run_tag: ''
+                contract_far: 12.0
+                contract_inner_ratio: 0.5
+                bg_color: 1.0
+                opacity_mult: 0.005
+                use_rgb_hash: True
+                rgb_hash_mode: 'replace'
+                scale_factor: 8
+                holdout_every: 8
+                test_frames: 120
+                rgb_mult: 1.0
+                intr_mult: 0.01
+                dist_mult: 0.0005
+                hash_mult: 0.1
+            train_params:
+                epoch: 25
+                batch: 4096
+                sample_numb: 1024
+                use_mask: False
+                lr_max: 0.0025
+                lr_min: 0.00025
+                steps_per_epoch: 1200
+                val_every: 1
+                save_every: 5
+            test_params:
+                nerf_model_name: "results/train_weights/kitchen/2026-05-14-17-50-53.ckpt/kitchen-EPOCH-24-2026-05-14-17-50-53.ckpt"
+                batch: 2048
+        room:
+            params:
+                near: 0.2
+                far: 10000000.0
+                bijection_lamda: -1.5
+                contract_mip360: True
+                mip360_field_mode: 'single'
+                mip360_sampling: 'linear'
+                run_tag: ''
+                contract_far: 12.0
+                contract_inner_ratio: 0.5
+                bg_color: 1.0
+                opacity_mult: 0.005
+                use_rgb_hash: True
+                rgb_hash_mode: 'replace'
+                scale_factor: 8
+                holdout_every: 8
+                test_frames: 120
+                rgb_mult: 1.0
+                intr_mult: 0.01
+                dist_mult: 0.0005
+                hash_mult: 0.1
+            train_params:
+                epoch: 25
+                batch: 4096
+                sample_numb: 1024
+                use_mask: False
+                lr_max: 0.0025
+                lr_min: 0.00025
+                steps_per_epoch: 1200
+                val_every: 1
+                save_every: 5
+            test_params:
+                nerf_model_name: "results/train_weights/room/2026-05-14-17-55-11.ckpt/room-EPOCH-24-2026-05-14-17-55-11.ckpt"
+                batch: 2048
+        stump:
+            params:
+                near: 0.2
+                far: 10000000.0
+                bijection_lamda: -1.5
+                contract_mip360: True
+                mip360_field_mode: 'dual'
+                mip360_sampling: 'sqrt'
+                run_tag: ''
+                contract_far: 24.0
+                contract_inner_ratio: 0.35
+                bg_color: 1.0
+                opacity_mult: 0.0
+                use_rgb_hash: True
+                rgb_hash_mode: 'replace'
+                scale_factor: 8
+                holdout_every: 8
+                test_frames: 120
+                rgb_mult: 1.0
+                intr_mult: 0.01
+                dist_mult: 0.00075
+                hash_mult: 0.1
+            train_params:
+                epoch: 25
+                batch: 4096
+                sample_numb: 1024
+                use_mask: False
+                lr_max: 0.0025
+                lr_min: 0.00025
+                steps_per_epoch: 1200
+                val_every: 1
+                save_every: 5
+                save_best: True
+                save_last: False
+            test_params:
+                nerf_model_name: "results/train_weights/stump/2026-05-14-15-10-21.ckpt/stump-EPOCH-24-2026-05-14-15-10-21.ckpt"
+                batch: 2048
+        flowers:
+            params:
+                near: 0.2
+                far: 10000000.0
+                bijection_lamda: -1.5
+                contract_mip360: True
+                mip360_field_mode: 'single'
+                mip360_sampling: 'linear'
+                run_tag: ''
+                contract_far: 12.0
+                contract_inner_ratio: 0.5
+                bg_color: 1.0
+                opacity_mult: 0.005
+                use_rgb_hash: True
+                rgb_hash_mode: 'replace'
+                scale_factor: 8
+                holdout_every: 8
+                test_frames: 120
+                rgb_mult: 1.0
+                intr_mult: 0.01
+                dist_mult: 0.0015
+                hash_mult: 0.1
+            train_params:
+                epoch: 25
+                batch: 4096
+                sample_numb: 1024
+                use_mask: False
+                lr_max: 0.0025
+                lr_min: 0.00025
+                steps_per_epoch: 1200
+                val_every: 1
+                save_every: 5
+            test_params:
+                nerf_model_name: "results/train_weights/flowers/2026-05-14-17-35-49.ckpt/flowers-EPOCH-24-2026-05-14-17-35-49.ckpt"
+                batch: 2048
+        treehill:
+            params:
+                near: 0.2
+                far: 10000000.0
+                bijection_lamda: -1.5
+                contract_mip360: True
+                mip360_field_mode: 'single'
+                mip360_sampling: 'linear'
+                run_tag: ''
+                contract_far: 12.0
+                contract_inner_ratio: 0.5
+                bg_color: 1.0
+                opacity_mult: 0.005
+                use_rgb_hash: True
+                rgb_hash_mode: 'replace'
+                scale_factor: 8
+                holdout_every: 8
+                test_frames: 120
+                rgb_mult: 1.0
+                intr_mult: 0.01
+                dist_mult: 0.0015
+                hash_mult: 0.1
+            train_params:
+                epoch: 25
+                batch: 4096
+                sample_numb: 1024
+                use_mask: False
+                lr_max: 0.0025
+                lr_min: 0.00025
+                steps_per_epoch: 1200
+                val_every: 1
+                save_every: 5
+            test_params:
+                nerf_model_name: "results/train_weights/treehill/2026-05-14-20-35-19.ckpt/treehill-EPOCH-24-2026-05-14-20-35-19.ckpt"
+                batch: 2048
 
     device:
         dev: 'cuda'
@@ -76,6 +472,51 @@ system:
         tb_pth: './tensorboard'
         # delete old files
         del_mode: False
+
+   # 注意，Alignment是独立的实验，具有独立的参数
+    Alignment_params:
+        # H: Homography 或者 R: Rigid
+        align_type: "R"
+        fix_first: True
+        calib_pts: True
+        # 是否添加旋转噪声
+        add_rot: True
+        # 是否添加平移噪声
+        add_trans: False
+        # 框框的颜色
+        box_colors: [[255,0,0], [64,175,255], [147,20,255], [255,215,0], [0,255,0]]
+        patch_numb: 3
+        calib_pts_numb: 5
+        save_step_2D: 500
+        patch_h: 250
+        patch_w: 250
+        # 测试的step
+        align_total_step: 5000
+        # 学习速率
+        align_lr: 0.005
+        # 是否使用BARF
+        use_BARF: False
+        use_Energy: True
+        # BARF
+        start: 0.0
+        end: 0.6
+        # 旋转方向的噪声
+        theta_min: 0.
+        theta_max: 90.
+        # theta_min: -45.
+        # theta_max:  45.
+        # 平移方向的噪声
+        # trans_min: -0.2
+        # trans_max: +0.2
+        trans_min: 0.0
+        trans_max: 0.0
+        # SVD能量分解的函数
+        svd_st: 0.0
+        svd_ed: 0.5
+        svd_fh: 0.8
+        # svd_st: 0.1
+        # svd_ed: 0.5
+        # svd_fh: 0.8
 
 # NeRF config
 model:
@@ -127,42 +568,3 @@ model:
         base_resolution: [16]
         # 每一层哈希网格特征长度对2的对数
         log2_hashmap_size: [18]
-
-   # 注意，Alignment是独立的实验，具有独立的参数
-    Alignment_params:
-        # H: Homography 或者 R: Rigid
-        align_type: "R"
-        fix_first: True
-        calib_pts: True
-        # 是否添加旋转噪声
-        add_rot: True
-        # 是否添加平移噪声
-        add_trans: True
-        # 框框的颜色
-        box_colors: [[255,0,0], [64,175,255], [147,20,255], [255,215,0], [0,255,0]]
-        patch_numb: 5
-        calib_pts_numb: 5
-        save_step_2D: 500
-        patch_h: 250
-        patch_w: 250
-        # 测试的step
-        align_total_step: 5000
-        # 学习速率
-        align_lr: 0.005
-        # 是否使用BARF
-        use_BARF: False
-        use_Energy: True
-        # BARF
-        start: 0.0
-        end: 0.6
-        # 旋转方向的噪声
-        theta_min: -60.
-        theta_max: +60.
-        # 平移方向的噪声
-        trans_min: -0.2
-        trans_max: +0.2
-        # SVD能量分解的函数
-        svd_st: 0.0
-        svd_ed: 0.5
-        svd_fh: 0.8
-

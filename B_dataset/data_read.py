@@ -36,7 +36,10 @@ class Data_set(torch.utils.data.Dataset):
             self.cur_dataset = Blender(self.data_root,
                                         self.data_name,
                                         self.data_near,
-                                        self.data_far)
+                                        self.data_far,
+                                        mode=self.mode)
+            self.data_near = self.cur_dataset.near
+            self.data_far = self.cur_dataset.far
                           
         # MipNeRF360数据集
         elif self.data_type == 'Mipnerf360':
@@ -45,6 +48,7 @@ class Data_set(torch.utils.data.Dataset):
             self.scale_factor = self.system_param["scale_factor"]
             # 测试时候生成的渲染图片数量
             self.numb_test_frames = self.system_param["test_frames"]
+            self.holdout_every = self.system_param.get("holdout_every", 8)
             # 使用不透明背景
             self.opaque_bg = True  
             self.cur_dataset = Mipnerf360(self.data_root,
@@ -52,11 +56,14 @@ class Data_set(torch.utils.data.Dataset):
                                         self.data_near,
                                         self.data_far,
                                         self.numb_test_frames,
-                                        self.scale_factor)
+                                        self.scale_factor,
+                                        self.holdout_every)
 
         # 2D对齐数据集
         elif self.data_type == 'Alignment':
             self.cur_dataset = Patch_Rigid(self.system_param)
+            # 初始噪声
+            self.init_noise = self.cur_dataset.noise
             # 初始网格点
             self.init_grids = self.cur_dataset.init_grids_norm
             # 全局网格点
@@ -98,6 +105,8 @@ class Data_set(torch.utils.data.Dataset):
         if self.mode == 0:
             return len(self.iter_train)
         elif self.mode == 1:
+            if isinstance(self.iter_test, dict):
+                return sum(len(cur_iter) for cur_iter in self.iter_test.values())
             return len(self.iter_test)
         else:
             logging.info("Unsupport Mode !")
@@ -107,6 +116,11 @@ class Data_set(torch.utils.data.Dataset):
         if self.mode == 0:           
             return self.iter_train[idx]
         elif self.mode == 1:
+            if isinstance(self.iter_test, dict):
+                for cur_iter in self.iter_test.values():
+                    if idx < len(cur_iter):
+                        return cur_iter[idx]
+                    idx -= len(cur_iter)
             return self.iter_test[idx]      
         else:
             logging.info("Unsupport Mode !")
@@ -117,47 +131,61 @@ class Data_set(torch.utils.data.Dataset):
         system_param["data_far"]  = self.data_far
         system_param["image_h"] = self.cur_dataset.img_h
         system_param["image_w"]  = self.cur_dataset.img_w
-        system_param["each_epoch_step"]  = math.floor(len(self.iter_train)/self.batch)
+        full_epoch_step = math.floor(len(self.iter_train) / self.batch)
+        steps_per_epoch = int(system_param.get("steps_per_epoch", 0) or 0)
+        system_param["each_epoch_step"] = steps_per_epoch if steps_per_epoch > 0 else full_epoch_step
         system_param["opaque_bg"] = self.opaque_bg
         
         return system_param
 
     # 不进行位姿回归方法的迭代项目
     def process_data_for_sample(self, dataset):
-        # rays_d:[100(train, val)/200(test), 640000, 3]
-        # rays_o:[100/200, 640000, 3]
-        # radii: [100/200, 640000, 1]
-        # img_plane:[100/200, 640000, 2]
-        # rgbs:[100(train, val)/200(test), 640000, 3]
-        sample_all_train = np.concatenate([dataset.rays_d_train,
-                                            dataset.rays_o_train,
-                                            dataset.radii_train,
-                                            dataset.img_plane_train,
-                                            dataset.rgbs_train], -1)
-        
-        sample_all_val   = np.concatenate([dataset.rays_d_val,
-                                            dataset.rays_o_val,
-                                            dataset.radii_val,
-                                            dataset.img_plane_val,
-                                            dataset.rgbs_val], -1)
+        def pkg_samples(rays_d, rays_o, radii, img_plane, rgbs=None):
+            parts = [rays_d, rays_o, radii, img_plane]
+            if rgbs is not None:
+                parts.append(rgbs)
+            return torch.tensor(np.concatenate(parts, -1), dtype=torch.float32)
 
-        # MipNeRF360没有测试图片
-        if dataset.rgbs_test is None:
-            sample_all_test  = np.concatenate([dataset.rays_d_train,
-                                                dataset.rays_o_train,
-                                                dataset.radii_train,
-                                                dataset.img_plane_train], -1)
+        # rays_d/rays_o/radii/img_plane/rgbs: [N, H*W, C]
+        sample_all_train = pkg_samples(dataset.rays_d_train,
+                                       dataset.rays_o_train,
+                                       dataset.radii_train,
+                                       dataset.img_plane_train,
+                                       dataset.rgbs_train)
+        
+        sample_all_val = pkg_samples(dataset.rays_d_val,
+                                     dataset.rays_o_val,
+                                     dataset.radii_val,
+                                     dataset.img_plane_val,
+                                     dataset.rgbs_val)
+
+        if self.mode == 0:
+            sample_all_test = None
+        elif self.data_type == "Mipnerf360" and hasattr(dataset, "rays_d_test_path"):
+            sample_all_test = {
+                "holdout": pkg_samples(dataset.rays_d_test,
+                                       dataset.rays_o_test,
+                                       dataset.radii_test,
+                                       dataset.img_plane_test,
+                                       dataset.rgbs_test),
+                "orbit": pkg_samples(dataset.rays_d_test_path,
+                                     dataset.rays_o_test_path,
+                                     dataset.radii_test_path,
+                                     dataset.img_plane_test_path,
+                                     None),
+            }
+        elif dataset.rgbs_test is None:
+            sample_all_test = pkg_samples(dataset.rays_d_test,
+                                          dataset.rays_o_test,
+                                          dataset.radii_test,
+                                          dataset.img_plane_test,
+                                          None)
         else:
-            sample_all_test  = np.concatenate([dataset.rays_d_test,
-                                                dataset.rays_o_test,
-                                                dataset.radii_test,
-                                                dataset.img_plane_test,
-                                                dataset.rgbs_test], -1)
-    
-        # 转为tensor
-        sample_all_train = torch.tensor(sample_all_train, dtype=torch.float32)
-        sample_all_val = torch.tensor(sample_all_val, dtype=torch.float32)
-        sample_all_test = torch.tensor(sample_all_test, dtype=torch.float32)
+            sample_all_test = pkg_samples(dataset.rays_d_test,
+                                          dataset.rays_o_test,
+                                          dataset.radii_test,
+                                          dataset.img_plane_test,
+                                          dataset.rgbs_test)
 
         return sample_all_train, sample_all_val, sample_all_test
 
@@ -167,7 +195,7 @@ class Data_set(torch.utils.data.Dataset):
         # sample_idx = torch.randperm(rays_per_image)[:self.batch]
         # # 取光线合并成训练需要的数据, [数量X分辨率,12]
         # self.iter_train = self.sample_train[:, sample_idx, :].reshape(-1, 12)
-        self.iter_train = self.sample_train.reshape(-1, 12)
+        self.iter_train = self.sample_train.reshape(-1, self.sample_train.shape[-1])
         self.iter_val = self.sample_val
         self.iter_test = self.sample_test
         
@@ -262,8 +290,16 @@ class Data_loader():
         self.sys_param = sys_param
         self.batch = self.sys_param['batch']
         self.data_type = self.sys_param['data_type']
+        self.steps_per_epoch = int(self.sys_param.get("steps_per_epoch", 0) or 0)
+        self.num_workers = int(self.sys_param.get("num_workers", 4))
         
-        if sys_param['distributed']:
+        if self.steps_per_epoch > 0:
+            self.sampler = torch.utils.data.RandomSampler(
+                dataset,
+                replacement=True,
+                num_samples=self.steps_per_epoch * self.batch)
+            self.sampler_no_shuffle = torch.utils.data.SequentialSampler(dataset)
+        elif sys_param['distributed']:
             self.sampler = DistributedSampler(dataset, shuffle=True)
             self.sampler_no_shuffle = DistributedSampler(dataset, shuffle=False)
         else:
@@ -281,12 +317,12 @@ class Data_loader():
         
         loader_train = DataLoader(self.dataset,
                                 batch_sampler=self.batch_sampler_train,
-                                num_workers=12,
+                                num_workers=self.num_workers,
                                 pin_memory=True)
 
         loader_val = DataLoader(self.dataset,
                                 batch_sampler=self.batch_sampler_val,
-                                num_workers=12,
+                                num_workers=self.num_workers,
                                 pin_memory=True)        
         
         return {"Shuffle_loader": loader_train, "Squence_loader": loader_val}

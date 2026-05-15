@@ -4,6 +4,7 @@ import os
 import struct
 import math
 import array
+import re
 
 import numpy as np
 
@@ -20,7 +21,8 @@ class Mipnerf360(object):
                  data_near,
                  data_far,
                  numb_test_frames,
-                 scale_factor=None):
+                 scale_factor=None,
+                 holdout_every=8):
         # 继承变量为类内变量
         self.data_root = data_root
         self.data_name = data_name
@@ -28,6 +30,7 @@ class Mipnerf360(object):
         self.far = data_far
         self.numb_test_frames = numb_test_frames
         self.scale_factor = scale_factor
+        self.holdout_every = int(holdout_every or 0)
         self.transform = T.ToTensor()
         # 读取数据
         self.dict_train, self.dict_val, self.dict_test, self.img_h, self.img_w = self.load_Mipnerf360_data_info()
@@ -35,6 +38,8 @@ class Mipnerf360(object):
         self.rays_d_train, self.rays_o_train, self.radii_train, self.img_plane_train = self.get_rays_from_dict(self.dict_train)
         self.rays_d_val,   self.rays_o_val,   self.radii_val,   self.img_plane_val   = self.get_rays_from_dict(self.dict_val)
         self.rays_d_test,  self.rays_o_test,  self.radii_test,  self.img_plane_test  = self.get_rays_from_dict(self.dict_test)
+        if hasattr(self, "dict_test_path"):
+            self.rays_d_test_path, self.rays_o_test_path, self.radii_test_path, self.img_plane_test_path = self.get_rays_from_dict(self.dict_test_path)
         # rgbs:[100(train, val)/200(test), 640000, 3]
         self.rgbs_train, self.rgbs_val, self.rgbs_test = self.dict_train["rgbs"], self.dict_val["rgbs"], self.dict_test["rgbs"]        
         
@@ -65,11 +70,24 @@ class Mipnerf360(object):
         cam_intr, cam_intr_inv = self.load_intrinsic()
         # print(cam_intr, cam_intr_inv)
         # exit()
-        # 拓展参数维度, 每张图片对应一个独立的位姿，虽然都一样
-        intr_expd_train = cam_intr.expand(numb_images, 3, 3)
-        intr_inv_expd_train = cam_intr_inv.expand(numb_images, 3, 3)
         # 读取RGB信息[N,h*w,3]
         gt_rgbs, img_h, img_w = self.load_rgbs(names)
+        all_indices = torch.arange(numb_images)
+        if self.holdout_every > 0:
+            val_mask = (all_indices % self.holdout_every) == 0
+        else:
+            val_mask = torch.zeros_like(all_indices, dtype=torch.bool)
+        if val_mask.sum() == 0:
+            val_mask[0] = True
+        train_mask = ~val_mask
+        if train_mask.sum() == 0:
+            train_mask = torch.ones_like(val_mask, dtype=torch.bool)
+
+        train_idx = all_indices[train_mask]
+        val_idx = all_indices[val_mask]
+        logging.info("Mip-NeRF-360 split: train={}, holdout={} (every {} frames)".format(
+            train_idx.numel(), val_idx.numel(), self.holdout_every))
+
         # 获取渲染测试视角的位姿
         render_poses = self.generate_ellipse_path(center_poses, n_frames=self.numb_test_frames)
         render_poses = torch.from_numpy(render_poses).to(torch.float32)
@@ -78,15 +96,30 @@ class Mipnerf360(object):
         # print(render_poses)
         # exit()
 
-        intr_expd_test = cam_intr.expand(self.numb_test_frames, 3, 3)
-        intr_inv_expd_test = cam_intr_inv.expand(self.numb_test_frames, 3, 3)
+        def make_dict(indices=None, poses_in=None, rgbs_in=None):
+            if indices is not None:
+                c2w = center_poses[indices]
+                rgbs = gt_rgbs[indices]
+                numb = int(indices.numel())
+            else:
+                c2w = poses_in
+                rgbs = rgbs_in
+                numb = int(poses_in.shape[0])
+            return dict(rgbs=rgbs,
+                        c2w=c2w,
+                        intr=cam_intr.expand(numb, 3, 3),
+                        intr_inv=cam_intr_inv.expand(numb, 3, 3),
+                        numb=numb,
+                        img_h=img_h,
+                        img_w=img_w)
 
         # 训练的数据需求
-        dict_train = dict(rgbs=gt_rgbs, c2w=center_poses, intr=intr_expd_train, intr_inv=intr_inv_expd_train, numb=numb_images, img_h=img_h, img_w=img_w)
-        # 验证数据
-        dict_val = dict_train.copy()
-        # 生成测试数据
-        dict_test = dict(rgbs=None, c2w=render_poses, intr=intr_expd_test, intr_inv=intr_inv_expd_test, numb=self.numb_test_frames, img_h=img_h, img_w=img_w)
+        dict_train = make_dict(indices=train_idx)
+        # 验证和基础测试都使用 mip-NeRF 360 常规 holdout 视角
+        dict_val = make_dict(indices=val_idx)
+        dict_test = make_dict(indices=val_idx)
+        # 额外生成绕场景中心的渲染路径，没有GT，只保存预测图
+        self.dict_test_path = make_dict(poses_in=render_poses, rgbs_in=None)
 
         return dict_train, dict_val, dict_test, img_h, img_w
 
@@ -178,6 +211,9 @@ class Mipnerf360(object):
                 num_points2D = struct.unpack('Q', f.read(8))[0]
                 f.read(num_points2D*24)
 
+            order = sorted(range(len(names)), key=lambda idx: self.natural_sort_key(names[idx]))
+            pose = [pose[idx] for idx in order]
+            names = [names[idx] for idx in order]
             # 合并，取逆矩阵，变成c2w
             pose_cat = torch.stack(pose, dim=0)
             c2w_mats = torch.linalg.inv(pose_cat)
@@ -185,6 +221,9 @@ class Mipnerf360(object):
             poses = self.colmap_2_NeRF(c2w_mats)
         
         return poses, names, num_images
+
+    def natural_sort_key(self, text):
+        return [int(part) if part.isdigit() else part for part in re.split(r'(\d+)', text)]
 
     # 转换为矩阵
     # quaternion: [4]                    
@@ -286,8 +325,10 @@ class Mipnerf360(object):
         # print(poses_recentered, "lll")
         # print(transform_mat, "eeee")
 
-        # 对数据进行归一化，收敛到[-1, 1]之间
-        scale_factor = 1. / torch.max(torch.abs(poses_recentered[:, :3, 3]))
+        # 对数据进行归一化，确保所有训练相机中心落在单位球内。
+        # 只限制每个坐标轴到[-1, 1]会让少量相机的半径超过1，
+        # 这些光线起点会被远场 contraction 处理，近场细节分辨率会被压低。
+        scale_factor = 1. / torch.max(torch.linalg.norm(poses_recentered[:, :3, 3], dim=-1))
         poses_recentered[:, :3, 3] *= scale_factor
         poses_recentered[:, 3, :] = torch.tensor([0.0, 0.0, 0.0, 1.0]).repeat(poses_recentered.shape[0], 1)
         transform_mat = torch.diag(torch.tensor([scale_factor] * 3 + [1])) @ transform_mat
