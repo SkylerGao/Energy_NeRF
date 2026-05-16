@@ -113,11 +113,16 @@ class Create_optimizer():
         logging.info('Current Optimizer Type: {}'.format(self.opt_type))
 
     def get_optimizer(self, model):
+        model_ref = getattr(model, "module", model)
+        if hasattr(model_ref, "get_optimizer_param_groups"):
+            params = model_ref.get_optimizer_param_groups(self.max_lr)
+        else:
+            params = model.parameters()
         # cycle表示按照三角函数方式循环变换学习率
         # decay表示学习率逐步下降
         if self.opt_type == 'decay':
             # optimizer = torch.optim.RAdam(model.parameters(), lr=max_lr, weight_decay=decay)
-            self.optimizer = torch.optim.RAdam(model.parameters(), lr=self.max_lr)
+            self.optimizer = torch.optim.RAdam(params, lr=self.max_lr)
             gamma_cam = (self.min_lr/self.max_lr)**(1./(self.each_epoch_step*self.total_epoch))
             self.lr_fn_main = torch.optim.lr_scheduler.ExponentialLR(self.optimizer, gamma_cam)
         
@@ -128,7 +133,7 @@ class Create_optimizer():
                 'lr_delay_mult': self.lr_delay_mult,
             }
             self.lr_fn_main = lambda step: self.learning_rate_decay(step, lr_init=self.max_lr, lr_final=self.min_lr, **lr_kwargs)
-            self.optimizer = torch.optim.RAdam(model.parameters(), lr=self.max_lr, eps=1e-15)
+            self.optimizer = torch.optim.RAdam(params, lr=self.max_lr, eps=1e-15)
         else:
             print("Unsupport Optimizer!")
             exit()
@@ -142,7 +147,7 @@ class Create_optimizer():
             # 更新学习速率
             learning_rate = self.lr_fn_main(cur_step)
             for param_group in self.optimizer.param_groups:
-                param_group['lr'] = learning_rate
+                param_group['lr'] = learning_rate * float(param_group.get('lr_scale', 1.0))
         else:
             exit()
 

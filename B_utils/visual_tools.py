@@ -49,6 +49,7 @@ class Visual_All_Data():
         plt = self._require_matplotlib()
         fig = plt.figure(figsize=(self.window_w / 100, self.window_h / 100), dpi=100)
         ax = fig.add_subplot(111, projection="3d")
+        ax.set_box_aspect((1, 1, 1))
         fig.patch.set_facecolor(self.background_color)
         ax.set_facecolor(self.background_color)
         ax.grid(True, alpha=0.25)

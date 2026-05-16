@@ -25,6 +25,12 @@ class Data_set(torch.utils.data.Dataset):
         self.batch = self.system_param['batch']
         self.device = self.system_param['device_type']
         self.val_img_pth = self.system_param["val_root"]
+        self.learnable_camera_pose = bool(self.system_param.get("learnable_camera_pose", False))
+        self.use_energy_supervision = (
+            self.data_type == "Blender" and
+            bool(self.system_param.get("use_energy_supervision", False)))
+        self.energy_image_idx_col = None
+        self.energy_pixel_idx_col = None
         self.transform = T.ToTensor()
 
         # Blender数据集
@@ -135,29 +141,60 @@ class Data_set(torch.utils.data.Dataset):
         steps_per_epoch = int(system_param.get("steps_per_epoch", 0) or 0)
         system_param["each_epoch_step"] = steps_per_epoch if steps_per_epoch > 0 else full_epoch_step
         system_param["opaque_bg"] = self.opaque_bg
+        system_param["learnable_camera_pose"] = self.learnable_camera_pose
+        system_param["energy_image_idx_col"] = self.energy_image_idx_col
+        system_param["energy_pixel_idx_col"] = self.energy_pixel_idx_col
+        if self.learnable_camera_pose:
+            system_param["train_c2w"] = self.cur_dataset.dict_train["c2w"].to(torch.float32)
+            system_param["train_camera_numb"] = int(self.cur_dataset.dict_train["numb"])
+            if "names" in self.cur_dataset.dict_train:
+                system_param["train_image_names"] = self.cur_dataset.dict_train["names"]
         
         return system_param
 
     # 不进行位姿回归方法的迭代项目
     def process_data_for_sample(self, dataset):
-        def pkg_samples(rays_d, rays_o, radii, img_plane, rgbs=None):
+        def pkg_samples(rays_d, rays_o, radii, img_plane, rgbs=None, cam_pts=None, train_split=False):
             parts = [rays_d, rays_o, radii, img_plane]
             if rgbs is not None:
                 parts.append(rgbs)
-            return torch.tensor(np.concatenate(parts, -1), dtype=torch.float32)
+            if self.learnable_camera_pose:
+                img_numb, rays_per_image = rays_d.shape[:2]
+                if train_split:
+                    cam_ids = torch.arange(img_numb, dtype=torch.float32).view(-1, 1, 1).expand(-1, rays_per_image, 1)
+                else:
+                    cam_ids = torch.full((img_numb, rays_per_image, 1), -1.0, dtype=torch.float32)
+                parts.extend([cam_ids, cam_pts])
+            if self.use_energy_supervision and rgbs is not None:
+                img_numb, rays_per_image = rays_d.shape[:2]
+                if train_split:
+                    image_ids = torch.arange(img_numb, dtype=torch.float32).view(-1, 1, 1).expand(-1, rays_per_image, 1)
+                else:
+                    image_ids = torch.full((img_numb, rays_per_image, 1), -1.0, dtype=torch.float32)
+                pixel_ids = torch.arange(rays_per_image, dtype=torch.float32).view(1, -1, 1).expand(img_numb, -1, 1)
+                energy_col_start = sum(part.shape[-1] for part in parts)
+                parts.extend([image_ids, pixel_ids])
+                if train_split:
+                    self.energy_image_idx_col = energy_col_start
+                    self.energy_pixel_idx_col = energy_col_start + 1
+            return torch.cat([part.to(torch.float32) for part in parts], dim=-1)
 
         # rays_d/rays_o/radii/img_plane/rgbs: [N, H*W, C]
         sample_all_train = pkg_samples(dataset.rays_d_train,
                                        dataset.rays_o_train,
                                        dataset.radii_train,
                                        dataset.img_plane_train,
-                                       dataset.rgbs_train)
+                                       dataset.rgbs_train,
+                                       dataset.cam_pts_train,
+                                       train_split=True)
         
         sample_all_val = pkg_samples(dataset.rays_d_val,
                                      dataset.rays_o_val,
                                      dataset.radii_val,
                                      dataset.img_plane_val,
-                                     dataset.rgbs_val)
+                                     dataset.rgbs_val,
+                                     dataset.cam_pts_val,
+                                     train_split=False)
 
         if self.mode == 0:
             sample_all_test = None
@@ -167,25 +204,33 @@ class Data_set(torch.utils.data.Dataset):
                                        dataset.rays_o_test,
                                        dataset.radii_test,
                                        dataset.img_plane_test,
-                                       dataset.rgbs_test),
+                                       dataset.rgbs_test,
+                                       dataset.cam_pts_test,
+                                       train_split=False),
                 "orbit": pkg_samples(dataset.rays_d_test_path,
                                      dataset.rays_o_test_path,
                                      dataset.radii_test_path,
                                      dataset.img_plane_test_path,
-                                     None),
+                                     None,
+                                     dataset.cam_pts_test_path,
+                                     train_split=False),
             }
         elif dataset.rgbs_test is None:
             sample_all_test = pkg_samples(dataset.rays_d_test,
                                           dataset.rays_o_test,
                                           dataset.radii_test,
                                           dataset.img_plane_test,
-                                          None)
+                                          None,
+                                          dataset.cam_pts_test,
+                                          train_split=False)
         else:
             sample_all_test = pkg_samples(dataset.rays_d_test,
                                           dataset.rays_o_test,
                                           dataset.radii_test,
                                           dataset.img_plane_test,
-                                          dataset.rgbs_test)
+                                          dataset.rgbs_test,
+                                          dataset.cam_pts_test,
+                                          train_split=False)
 
         return sample_all_train, sample_all_val, sample_all_test
 

@@ -1,570 +1,726 @@
 # 参数配置
 system:
+    # 当前运行的数据集入口；训练Synthetic时使用Blender，训练Mip-NeRF 360时使用Mipnerf360。
     data:
-        # Blender, Mipnerf360
-        # 数据集根目录
-
-        ############### Blender ###############
-        data_type: 'Blender'
-        root_data: '/home/A_DataSets0/nerf_synthetic'
-        data_name: 'lego'
-
-        ############### Mipnerf360 ###############
-        # data_type: 'Mipnerf360'
-        # root_data: '/home/A_DataSets2/360_v2'
-        # data_name: 'treehill'
-
-        ############### 2D Alignment ###############
-        # data_type: 'Alignment'
-        # root_data: 'B_dataset/2D_Alignment'
-        # data_name: 'cat.jpg'
-        # data_name: 'alienware.jpg'
-
-        # data seed
+        # 数据集类型；可选值：Blender、Mipnerf360、Alignment。
+        data_type: Blender
+        # 当前数据集根目录；Blender指向nerf_synthetic，Mipnerf360指向360_v2。
+        root_data: /home/A_DataSets0/nerf_synthetic
+        # 当前训练/测试场景名称；Synthetic示例：lego、ficus；Mip360示例：bicycle、stump。
+        data_name: ficus
+        # 全局随机种子；Mip360场景可在scene_overrides里单独覆盖。
         seed: 42
-        
-    Blender_params:
-        near: 2.0
-        far: 6.0
-        rgb_mult: 1.0
-        intr_mult: 0.01
-        dist_mult: 0.005
-        hash_mult: 10
 
-    Mipnerf360_params:
-        # 采样近裁剪面；PCA归一化坐标下的最小深度
-        near: 0.2
-        # 原始Mip-NeRF 360远裁剪面很大；启用contract_mip360后实际训练远界由contract_far控制
-        far: 10000000.0
-        # ZipNeRF中公式6里的lambda；保留给相关坐标变换/实验使用
-        bijection_lamda: -1.5
-        # 是否启用Mip360无界场景contraction；True时远处点会压缩进hash网格，避免单位球裁掉远景
-        contract_mip360: True
-        # single: 一个hash里近远场共享容量；dual: 近场/远场各自一套hash，适合远景细节复杂场景
-        mip360_field_mode: 'single'
-        # 沿光线深度采样分布；linear均匀深度，sqrt温和偏近处，disparity强偏近处
-        mip360_sampling: 'linear'
-        # 多实验并行时用于区分输出目录；常规训练留空即可
-        run_tag: ''
-        # 启用contraction时的实际训练远界；PCA归一化坐标下沿光线采样到多远
-        contract_far: 12.0
-        # single-field contraction里近场占用的hash半径比例；值越小远场hash空间越大
-        contract_inner_ratio: 0.5
-        # 透明剩余量的背景颜色；1.0为白色，0.0为黑色
-        bg_color: 1.0
-        # 不透明度正则权重；较大可减少漏白，但远景树枝容易被压成雾
-        opacity_mult: 0.005
-        # 是否给颜色MLP使用独立RGB hash编码
-        use_rgb_hash: True
-        # RGB hash与density hash的组合方式；replace表示颜色只用RGB hash
-        rgb_hash_mode: 'replace'
-        # 图像降采样倍率；8表示使用images_8
-        scale_factor: 8
-        # Mip-NeRF 360常规设置：每隔8张作为holdout测试视角
-        holdout_every: 8
-        # 额外绕场景中心渲染路径的帧数
-        test_frames: 120
-        # RGB重建损失权重
+    # Synthetic/Blender数据集的所有参数；修改Synthetic训练时只看这一块。
+    synthetic_params:
+        # 采样近裁剪面；Blender原始坐标系中的near，读数据后会随PCA归一化同步缩放。
+        near: 2.0
+        # 采样远裁剪面；Blender原始坐标系中的far，读数据后会随PCA归一化同步缩放。
+        far: 6.0
+        # RGB重建损失权重。
         rgb_mult: 1.0
-        # 预留的内参相关损失权重；当前Mip360主路径基本不使用
+        # 内参相关损失权重；当前主训练路径基本保留兼容。
         intr_mult: 0.01
-        # distortion loss权重；当前代码已使用归一化深度计算，通常0.00025-0.0015
+        # distortion loss权重；不同Synthetic场景会在scene_overrides里覆盖。
+        dist_mult: 0.02
+        # hash相关正则权重；当前主训练路径基本保留兼容。
+        hash_mult: 10
+        # 是否启用occupancy mask空间裁剪；固定相机位姿的Synthetic推荐关闭。
+        use_mask: false
+        # Synthetic场景级覆盖；这里只放和默认值不同的参数。
+        scene_overrides:
+            # lego场景的distortion loss权重。
+            lego:
+                dist_mult: 0.01
+            # ship场景的distortion loss权重。
+            ship:
+                dist_mult: 0.05
+            # materials场景的distortion loss权重。
+            materials:
+                dist_mult: 0.03
+            # ficus场景的distortion loss权重。
+            ficus:
+                dist_mult: 0.12
+            # drums场景的distortion loss权重。
+            drums:
+                dist_mult: 0.03
+            # hotdog场景的distortion loss权重。
+            hotdog:
+                dist_mult: 0.03
+            # mic场景的distortion loss权重。
+            mic:
+                dist_mult: 0.03
+            # chair场景的distortion loss权重。
+            chair:
+                dist_mult: 0.03
+
+        # Synthetic训练参数；来自固定相机位姿效果较好的备份配置。
+        train:
+            # 训练轮数。
+            epoch: 25
+            # 每个iteration采样的光线数量；多卡DDP时这是每张卡的batch。
+            batch: 10000
+            # 每条光线的采样点数量。
+            sample_numb: 512
+            # 训练时是否启用occupancy mask；这里和上方use_mask保持一致，便于显式查看。
+            use_mask: false
+            # 学习率策略；cycle为连续log衰减，decay为ExponentialLR。
+            opt_type: cycle
+            # 优化器权重衰减；当前RAdam参数组里保留该配置。
+            weight_decay: 0.0004
+            # 初始/最大学习率。
+            lr_max: 0.005
+            # 最终/最小学习率。
+            lr_min: 0.001
+            # 每个epoch随机采样多少个batch；0表示遍历完整训练ray池。
+            steps_per_epoch: 2000
+            # DataLoader worker数量。
+            num_workers: 4
+            # 每隔多少个epoch做一次验证渲染。
+            val_every: 1
+            # 每隔多少个epoch保存一次权重；0表示只按best/last策略保存。
+            save_every: 3
+            # 是否在训练结束保存最后一轮权重。
+            save_last: true
+            # 是否在验证PSNR刷新时保存best权重。
+            save_best: false
+            # 是否在验证时额外计算SSIM/LPIPS等完整指标；开启会变慢。
+            full_eval_metrics: false
+            # 是否联合优化训练相机位姿；固定相机位姿实验应为false。
+            learnable_camera_pose: true
+            # 相机位姿优化的初始来源；gt_noise表示在GT位姿上加噪声，vggt表示从VGGT位姿读取并对齐后作为初值。
+            # pose_init_source: gt_noise
+            pose_init_source: vggt
+            # 锚点相机数量；随机选出这些训练相机固定为真值位姿，不参与位姿优化。
+            anchor_camera_numb: 10
+            # VGGT位姿文件路径；为空时默认读取B_dataset/vggt-synthetic/<data_name>/train.npy。
+            vggt_pose_path: ''
+            # VGGT npy字典中存储相机位姿的键名。
+            vggt_pose_key: poses_all
+            # VGGT npy字典中存储图像文件名列表的键名；用于和训练图像顺序对齐。
+            vggt_name_key: names
+            # VGGT位姿矩阵类型；c2w表示相机到世界，w2c表示世界到相机。
+            vggt_pose_type: c2w
+            # 用哪一个训练相机作为VGGT到GT坐标系的单相机对齐参考；ficus短扫中62最稳定。
+            vggt_align_camera_id: 62
+            # VGGT全局尺度；auto表示用所有训练相机中心偏移估计尺度，也可手动填数字覆盖。
+            vggt_align_scale: auto
+            # 使用VGGT初值时是否继续叠加pose_rot_init_noise/pose_trans_init_noise。
+            vggt_add_init_noise: false
+            # 相机旋转增量学习率；VGGT初值下过大容易让位姿漂移，ficus短扫推荐3e-4。
+            pose_lr_rot: 0.005
+            # 相机平移增量学习率；VGGT初值下过大容易让位姿漂移，ficus短扫推荐3e-4。
+            pose_lr_trans: 0.001
+            # 学习率预热步数；先让场表示稳定，再逐步放开位姿和网络学习率。
+            lr_delay_steps: 300
+            # 学习率预热起始倍率；保持很小可以避免VGGT初值一开始被大梯度拉偏。
+            lr_delay_mult: 0.00000001
+            # 初始旋转扰动标准差；so3旋转向量，近似单位为弧度，learnable_camera_pose为true时生效。
+            pose_rot_init_noise: 0.0
+            # 初始平移扰动标准差；PCA/归一化后的训练坐标系单位，learnable_camera_pose为true时生效。
+            pose_trans_init_noise: 0.0
+            # 相机位姿对比图中的相机线框缩放；learnable_camera_pose为true时生效。
+            pose_vis_scale: 0.25
+            # 是否启用SVD能量控制监督图像；VGGT位姿对齐调参时推荐先关闭，稳定后可改为true。
+            use_energy_supervision: true
+            # SVD能量控制起始训练比例；step_r小于该值时只保留基础低秩能量。
+            svd_st: 0.1
+            # SVD主要能量逐级开放结束比例；step_r从svd_st到svd_ed逐步开放top能量等级。
+            svd_ed: 0.5
+            # SVD高频/剩余能量完全开放比例；step_r从svd_ed到svd_fh逐步恢复完整真值图像。
+            svd_fh: 0.8
+            # SVD始终保留的最低秩能量等级数量。
+            svd_keep_lv: 1
+            # SVD训练前中期逐步开放的主要能量等级数量。
+            svd_top_lv: 15
+            # SVD剩余高频能量log开放曲线的起始值。
+            svd_log_x_s: 0.5
+            # SVD剩余高频能量log开放曲线的结束值。
+            svd_log_x_e: 255.0
+            # SVD分解和缓存所在设备；cpu更省显存，cuda更快但占用较大。
+            svd_device: cuda
+
+        # Synthetic测试/渲染参数。
+        test:
+            # 测试或demo模式加载的ckpt路径。
+            nerf_model_name: /home/gaoyu/Energy_NeRF/results/train_weights/lego/2026-02-02-03-19-39.ckpt/lego-EPOCH-99-2026-02-02-03-19-39.ckpt
+            # 测试渲染时每个batch处理的光线数量。
+            batch: 10000
+
+        # Synthetic模型容量参数。
+        model:
+            # density hash grid和density MLP配置。
+            density:
+                # hash网格层数，对应Instant-NGP里的L。
+                numb_lv: 12
+                # 每层hash特征维度，对应Instant-NGP里的F。
+                dime_lv: 2
+                # 相邻hash层分辨率倍率。
+                scal_lv: 2
+                # 最低层hash网格分辨率。
+                base_rs: 16
+                # hash表大小log2值；实际容量为2^log2_sz。
+                log2_sz: 19
+                # density MLP隐藏层宽度。
+                widt_mlp: 64
+                # density MLP深度。
+                dept_mlp: 2
+            # color hash grid和RGB MLP配置。
+            colors:
+                # hash网格层数，对应Instant-NGP里的L。
+                numb_lv: 12
+                # 每层hash特征维度，对应Instant-NGP里的F。
+                dime_lv: 2
+                # 相邻hash层分辨率倍率。
+                scal_lv: 2
+                # 最低层hash网格分辨率。
+                base_rs: 16
+                # hash表大小log2值；实际容量为2^log2_sz。
+                log2_sz: 24
+                # RGB MLP隐藏层宽度。
+                widt_mlp: 128
+                # RGB MLP深度。
+                dept_mlp: 3
+                # 视角方向位置编码频率数量。
+                emb_freqs_dir: 5
+
+    # Mip-NeRF 360数据集的所有参数；修改Mip360训练时只看这一块。
+    mipnerf360_params:
+        # 采样近裁剪面；PCA归一化坐标下的最小深度。
+        near: 0.2
+        # 原始远裁剪面；启用contract_mip360后主要由contract_far控制实际采样远界。
+        far: 10000000.0
+        # ZipNeRF公式中的lambda参数；保留给相关坐标变换/实验使用。
+        bijection_lamda: -1.5
+        # 是否启用Mip360无界场景contraction。
+        contract_mip360: true
+        # 场表示模式；single为近远场共享hash，dual为近场/远场各一套hash。
+        mip360_field_mode: single
+        # 深度采样分布；linear均匀深度，sqrt温和偏近处，disparity强偏近处。
+        mip360_sampling: linear
+        # 输出目录后缀；批量实验时用于区分结果，常规训练留空。
+        run_tag: ''
+        # contraction训练远界；PCA归一化坐标下沿光线采样到多远。
+        contract_far: 12.0
+        # single-field contraction中近场占用hash半径比例；越小远场hash空间越大。
+        contract_inner_ratio: 0.5
+        # 透明剩余量合成的背景颜色；1.0为白色，0.0为黑色。
+        bg_color: 1.0
+        # 不透明度正则权重；较大可减少漏白，但远景细节可能变雾。
+        opacity_mult: 0.005
+        # 是否给颜色MLP使用独立RGB hash编码。
+        use_rgb_hash: true
+        # RGB hash与density hash的组合方式；replace表示颜色只用RGB hash。
+        rgb_hash_mode: replace
+        # 图像降采样倍率；8表示读取images_8。
+        scale_factor: 8
+        # holdout验证/测试视角间隔；8表示每8张取1张。
+        holdout_every: 8
+        # 额外orbit测试路径帧数。
+        test_frames: 120
+        # RGB重建损失权重。
+        rgb_mult: 1.0
+        # 内参相关损失权重；当前Mip360主路径基本保留兼容。
+        intr_mult: 0.01
+        # distortion loss权重；场景可在scene_overrides里覆盖。
         dist_mult: 0.0005
-        # 预留hash正则权重；当前Mip360主路径基本不使用
+        # hash相关正则权重；当前Mip360主路径基本保留兼容。
         hash_mult: 0.1
 
-    # Mip360单独覆盖模型容量；基础model配置保留给Blender使用
-    Mipnerf360_model_overrides:
-        density:
-            numb_lv: 16
-            dime_lv: 4
-            scal_lv: 1.381912879967776
-            log2_sz: 20
-        colors:
-            numb_lv: 16
-            dime_lv: 4
-            scal_lv: 1.381912879967776
-            log2_sz: 21
+        # Mip360默认训练参数；单个场景可在scene_overrides里覆盖。
+        train:
+            # 默认训练轮数；多数Mip360场景会覆盖为25。
+            epoch: 320
+            # 初始/最大学习率。
+            lr_max: 0.005
+            # 最终/最小学习率。
+            lr_min: 0.001
+            # 每个iteration采样的光线数量；多卡DDP时这是每张卡的batch。
+            batch: 10000
+            # 学习率策略；cycle为连续log衰减，decay为ExponentialLR。
+            opt_type: cycle
+            # 优化器权重衰减；当前RAdam参数组里保留该配置。
+            weight_decay: 0.0004
+            # 每条光线的采样点数量。
+            sample_numb: 256
+            # 每个epoch随机采样多少个batch；0表示遍历完整训练ray池。
+            steps_per_epoch: 500
+            # 每隔多少个epoch做一次验证渲染。
+            val_every: 1
+            # 每隔多少个epoch保存一次权重。
+            save_every: 20
+            # 是否联合优化训练相机位姿。
+            learnable_camera_pose: true
+            # 相机位姿优化的初始来源；gt_noise表示在GT位姿上加噪声，vggt表示从VGGT位姿读取并对齐后作为初值。
+            pose_init_source: gt_noise
+            # 相机旋转增量学习率。
+            pose_lr_rot: 0.001
+            # 相机平移增量学习率。
+            pose_lr_trans: 0.001
+            # 初始旋转扰动标准差；so3旋转向量，近似单位为弧度。
+            pose_rot_init_noise: 0.1
+            # 初始平移扰动标准差；PCA/归一化后的训练坐标系单位。
+            pose_trans_init_noise: 0.0
+            # 相机位姿对比图中的相机线框缩放。
+            pose_vis_scale: 0.5
+            # 锚点相机数量；随机选出这些训练相机固定为真值位姿，不参与位姿优化。
+            anchor_camera_numb: 3
+            # VGGT位姿文件路径；为空时默认读取B_dataset/vggt-synthetic/<data_name>/train.npy。
+            vggt_pose_path: ''
+            # VGGT npy字典中存储相机位姿的键名。
+            vggt_pose_key: poses_all
+            # VGGT npy字典中存储图像文件名列表的键名；用于和训练图像顺序对齐。
+            vggt_name_key: names
+            # VGGT位姿矩阵类型；c2w表示相机到世界，w2c表示世界到相机。
+            vggt_pose_type: c2w
+            # 用哪一个训练相机作为VGGT到GT坐标系的单相机对齐参考。
+            vggt_align_camera_id: 0
+            # VGGT全局尺度；auto表示用所有训练相机中心偏移估计尺度，也可手动填数字覆盖。
+            vggt_align_scale: auto
+            # 使用VGGT初值时是否继续叠加pose_rot_init_noise/pose_trans_init_noise。
+            vggt_add_init_noise: false
 
-    # 只在data_type为Mipnerf360时生效；Blender分支不会读取这些覆盖项。
-    # 每个场景的params都显式保留同一套键，方便直接复制、对比和调参。
-    #
-    # params字段说明：
-    # near: 采样近裁剪面；PCA归一化坐标下的最小深度。
-    # far: 原始远裁剪面；启用contract_mip360后实际训练远界主要由contract_far控制。
-    # bijection_lamda: ZipNeRF公式中的lambda参数；保留给相关坐标变换/实验使用。
-    # contract_mip360: 是否启用Mip360无界场景contraction，避免远景被单位球裁掉。
-    # mip360_field_mode: single为近远场共享hash；dual为近场/远场各一套hash。
-    # mip360_sampling: 深度采样分布；linear均匀深度，sqrt温和偏近处，disparity强偏近处。
-    # run_tag: 输出目录后缀；常规训练留空，批量实验时用于区分结果。
-    # contract_far: contraction训练远界；PCA归一化坐标下沿光线采样到多远。
-    # contract_inner_ratio: single-field contraction中近场占用hash半径比例；越小远场空间越大。
-    # bg_color: 透明剩余量合成的背景颜色；1.0为白底，0.0为黑底。
-    # opacity_mult: 不透明度正则权重；较大可减少漏白，但远景树枝容易被压成雾。
-    # use_rgb_hash: 是否给颜色MLP使用独立RGB hash编码。
-    # rgb_hash_mode: RGB hash与density hash的组合方式；replace表示颜色只用RGB hash。
-    # scale_factor: 图像降采样倍率；8表示读取images_8。
-    # holdout_every: 验证/测试holdout间隔；8表示每8张取1张作为holdout。
-    # test_frames: 额外orbit测试路径的渲染帧数。
-    # rgb_mult: RGB重建损失权重。
-    # intr_mult: 预留的内参相关损失权重；当前Mip360主路径基本不使用。
-    # dist_mult: distortion loss权重；代码中已使用归一化深度计算，通常0.00025-0.0015。
-    # hash_mult: 预留hash正则权重；当前Mip360主路径基本不使用。
-    Mipnerf360_scene_overrides:
-        bicycle:
-            seed: 2
-            params:
-                near: 0.2
-                far: 10000000.0
-                bijection_lamda: -1.5
-                contract_mip360: True
-                mip360_field_mode: 'single'
-                mip360_sampling: 'linear'
-                run_tag: ''
-                contract_far: 12.0
-                contract_inner_ratio: 0.5
-                bg_color: 1.0
-                opacity_mult: 0.005
-                use_rgb_hash: True
-                rgb_hash_mode: 'replace'
-                scale_factor: 8
-                holdout_every: 8
-                test_frames: 120
-                rgb_mult: 1.0
-                intr_mult: 0.01
-                dist_mult: 0.0005
-                hash_mult: 0.1
-            train_params:
-                epoch: 25
-                batch: 4096
-                sample_numb: 1024
-                use_mask: False
-                lr_max: 0.0025
-                lr_min: 0.00025
-                steps_per_epoch: 1200
-                val_every: 1
-                save_every: 5
-                save_best: True
-                save_last: False
-            test_params:
-                nerf_model_name: "results/train_weights/bicycle/2026-05-14-17-26-51.ckpt/bicycle-EPOCH-24-2026-05-14-17-26-51.ckpt"
-                batch: 2048
-        bonsai:
-            seed: 2
-            params:
-                near: 0.2
-                far: 10000000.0
-                bijection_lamda: -1.5
-                contract_mip360: True
-                mip360_field_mode: 'single'
-                mip360_sampling: 'linear'
-                run_tag: ''
-                contract_far: 12.0
-                contract_inner_ratio: 0.5
-                bg_color: 1.0
-                opacity_mult: 0.005
-                use_rgb_hash: True
-                rgb_hash_mode: 'replace'
-                scale_factor: 8
-                holdout_every: 8
-                test_frames: 120
-                rgb_mult: 1.0
-                intr_mult: 0.01
-                dist_mult: 0.0005
-                hash_mult: 0.1
-            train_params:
-                epoch: 25
-                batch: 4096
-                sample_numb: 1024
-                use_mask: False
-                lr_max: 0.0025
-                lr_min: 0.00025
-                steps_per_epoch: 1200
-                val_every: 1
-                save_every: 5
-                save_best: True
-                save_last: False
-            test_params:
-                nerf_model_name: "results/train_weights/bonsai/2026-05-14-17-29-24.ckpt/bonsai-EPOCH-24-2026-05-14-17-29-24.ckpt"
-                batch: 2048
-        counter:
-            seed: 2
-            params:
-                near: 0.2
-                far: 10000000.0
-                bijection_lamda: -1.5
-                contract_mip360: True
-                mip360_field_mode: 'single'
-                mip360_sampling: 'linear'
-                run_tag: ''
-                contract_far: 12.0
-                contract_inner_ratio: 0.5
-                bg_color: 1.0
-                opacity_mult: 0.005
-                use_rgb_hash: True
-                rgb_hash_mode: 'replace'
-                scale_factor: 8
-                holdout_every: 8
-                test_frames: 120
-                rgb_mult: 1.0
-                intr_mult: 0.01
-                dist_mult: 0.0005
-                hash_mult: 0.1
-            train_params:
-                epoch: 25
-                batch: 4096
-                sample_numb: 1024
-                use_mask: False
-                lr_max: 0.0025
-                lr_min: 0.00025
-                steps_per_epoch: 1200
-                val_every: 1
-                save_every: 5
-                save_best: True
-                save_last: False
-            test_params:
-                nerf_model_name: "results/train_weights/counter/2026-05-14-17-49-44.ckpt/counter-EPOCH-24-2026-05-14-17-49-44.ckpt"
-                batch: 2048
-        garden:
-            params:
-                near: 0.2
-                far: 10000000.0
-                bijection_lamda: -1.5
-                contract_mip360: True
-                mip360_field_mode: 'single'
-                mip360_sampling: 'linear'
-                run_tag: ''
-                contract_far: 12.0
-                contract_inner_ratio: 0.5
-                bg_color: 1.0
-                opacity_mult: 0.005
-                use_rgb_hash: True
-                rgb_hash_mode: 'replace'
-                scale_factor: 8
-                holdout_every: 8
-                test_frames: 120
-                rgb_mult: 1.0
-                intr_mult: 0.01
-                dist_mult: 0.0005
-                hash_mult: 0.1
-            train_params:
-                epoch: 25
-                batch: 4096
-                sample_numb: 1024
-                use_mask: False
-                lr_max: 0.0025
-                lr_min: 0.00025
-                steps_per_epoch: 1200
-                val_every: 1
-                save_every: 5
-            test_params:
-                nerf_model_name: "results/train_weights/garden/2026-05-14-17-53-19.ckpt/garden-EPOCH-24-2026-05-14-17-53-19.ckpt"
-                batch: 2048
-        kitchen:
-            params:
-                near: 0.2
-                far: 10000000.0
-                bijection_lamda: -1.5
-                contract_mip360: True
-                mip360_field_mode: 'single'
-                mip360_sampling: 'linear'
-                run_tag: ''
-                contract_far: 12.0
-                contract_inner_ratio: 0.5
-                bg_color: 1.0
-                opacity_mult: 0.005
-                use_rgb_hash: True
-                rgb_hash_mode: 'replace'
-                scale_factor: 8
-                holdout_every: 8
-                test_frames: 120
-                rgb_mult: 1.0
-                intr_mult: 0.01
-                dist_mult: 0.0005
-                hash_mult: 0.1
-            train_params:
-                epoch: 25
-                batch: 4096
-                sample_numb: 1024
-                use_mask: False
-                lr_max: 0.0025
-                lr_min: 0.00025
-                steps_per_epoch: 1200
-                val_every: 1
-                save_every: 5
-            test_params:
-                nerf_model_name: "results/train_weights/kitchen/2026-05-14-17-50-53.ckpt/kitchen-EPOCH-24-2026-05-14-17-50-53.ckpt"
-                batch: 2048
-        room:
-            params:
-                near: 0.2
-                far: 10000000.0
-                bijection_lamda: -1.5
-                contract_mip360: True
-                mip360_field_mode: 'single'
-                mip360_sampling: 'linear'
-                run_tag: ''
-                contract_far: 12.0
-                contract_inner_ratio: 0.5
-                bg_color: 1.0
-                opacity_mult: 0.005
-                use_rgb_hash: True
-                rgb_hash_mode: 'replace'
-                scale_factor: 8
-                holdout_every: 8
-                test_frames: 120
-                rgb_mult: 1.0
-                intr_mult: 0.01
-                dist_mult: 0.0005
-                hash_mult: 0.1
-            train_params:
-                epoch: 25
-                batch: 4096
-                sample_numb: 1024
-                use_mask: False
-                lr_max: 0.0025
-                lr_min: 0.00025
-                steps_per_epoch: 1200
-                val_every: 1
-                save_every: 5
-            test_params:
-                nerf_model_name: "results/train_weights/room/2026-05-14-17-55-11.ckpt/room-EPOCH-24-2026-05-14-17-55-11.ckpt"
-                batch: 2048
-        stump:
-            params:
-                near: 0.2
-                far: 10000000.0
-                bijection_lamda: -1.5
-                contract_mip360: True
-                mip360_field_mode: 'dual'
-                mip360_sampling: 'sqrt'
-                run_tag: ''
-                contract_far: 24.0
-                contract_inner_ratio: 0.35
-                bg_color: 1.0
-                opacity_mult: 0.0
-                use_rgb_hash: True
-                rgb_hash_mode: 'replace'
-                scale_factor: 8
-                holdout_every: 8
-                test_frames: 120
-                rgb_mult: 1.0
-                intr_mult: 0.01
-                dist_mult: 0.00075
-                hash_mult: 0.1
-            train_params:
-                epoch: 25
-                batch: 4096
-                sample_numb: 1024
-                use_mask: False
-                lr_max: 0.0025
-                lr_min: 0.00025
-                steps_per_epoch: 1200
-                val_every: 1
-                save_every: 5
-                save_best: True
-                save_last: False
-            test_params:
-                nerf_model_name: "results/train_weights/stump/2026-05-14-15-10-21.ckpt/stump-EPOCH-24-2026-05-14-15-10-21.ckpt"
-                batch: 2048
-        flowers:
-            params:
-                near: 0.2
-                far: 10000000.0
-                bijection_lamda: -1.5
-                contract_mip360: True
-                mip360_field_mode: 'single'
-                mip360_sampling: 'linear'
-                run_tag: ''
-                contract_far: 12.0
-                contract_inner_ratio: 0.5
-                bg_color: 1.0
-                opacity_mult: 0.005
-                use_rgb_hash: True
-                rgb_hash_mode: 'replace'
-                scale_factor: 8
-                holdout_every: 8
-                test_frames: 120
-                rgb_mult: 1.0
-                intr_mult: 0.01
-                dist_mult: 0.0015
-                hash_mult: 0.1
-            train_params:
-                epoch: 25
-                batch: 4096
-                sample_numb: 1024
-                use_mask: False
-                lr_max: 0.0025
-                lr_min: 0.00025
-                steps_per_epoch: 1200
-                val_every: 1
-                save_every: 5
-            test_params:
-                nerf_model_name: "results/train_weights/flowers/2026-05-14-17-35-49.ckpt/flowers-EPOCH-24-2026-05-14-17-35-49.ckpt"
-                batch: 2048
-        treehill:
-            params:
-                near: 0.2
-                far: 10000000.0
-                bijection_lamda: -1.5
-                contract_mip360: True
-                mip360_field_mode: 'single'
-                mip360_sampling: 'linear'
-                run_tag: ''
-                contract_far: 12.0
-                contract_inner_ratio: 0.5
-                bg_color: 1.0
-                opacity_mult: 0.005
-                use_rgb_hash: True
-                rgb_hash_mode: 'replace'
-                scale_factor: 8
-                holdout_every: 8
-                test_frames: 120
-                rgb_mult: 1.0
-                intr_mult: 0.01
-                dist_mult: 0.0015
-                hash_mult: 0.1
-            train_params:
-                epoch: 25
-                batch: 4096
-                sample_numb: 1024
-                use_mask: False
-                lr_max: 0.0025
-                lr_min: 0.00025
-                steps_per_epoch: 1200
-                val_every: 1
-                save_every: 5
-            test_params:
-                nerf_model_name: "results/train_weights/treehill/2026-05-14-20-35-19.ckpt/treehill-EPOCH-24-2026-05-14-20-35-19.ckpt"
-                batch: 2048
+        # Mip360默认测试/渲染参数；单个场景可在scene_overrides里覆盖。
+        test:
+            # 测试或demo模式加载的ckpt路径。
+            nerf_model_name: /home/gaoyu/Energy_NeRF/results/train_weights/lego/2026-02-02-03-19-39.ckpt/lego-EPOCH-99-2026-02-02-03-19-39.ckpt
+            # 测试渲染时每个batch处理的光线数量。
+            batch: 10000
 
+        # Mip360模型容量参数。
+        model:
+            # density hash grid和density MLP配置。
+            density:
+                # hash网格层数。
+                numb_lv: 16
+                # 每层hash特征维度。
+                dime_lv: 4
+                # 相邻hash层分辨率倍率。
+                scal_lv: 1.381912879967776
+                # 最低层hash网格分辨率。
+                base_rs: 16
+                # hash表大小log2值；实际容量为2^log2_sz。
+                log2_sz: 20
+                # density MLP隐藏层宽度。
+                widt_mlp: 128
+                # density MLP深度。
+                dept_mlp: 3
+            # color hash grid和RGB MLP配置。
+            colors:
+                # hash网格层数。
+                numb_lv: 16
+                # 每层hash特征维度。
+                dime_lv: 4
+                # 相邻hash层分辨率倍率。
+                scal_lv: 1.381912879967776
+                # 最低层hash网格分辨率。
+                base_rs: 16
+                # hash表大小log2值；实际容量为2^log2_sz。
+                log2_sz: 21
+                # RGB MLP隐藏层宽度。
+                widt_mlp: 128
+                # RGB MLP深度。
+                dept_mlp: 3
+                # 视角方向位置编码频率数量。
+                emb_freqs_dir: 5
+
+        # Mip360场景级覆盖；未写出的参数会继承mipnerf360_params默认值。
+        scene_overrides:
+            # bicycle场景配置。
+            bicycle:
+                # 场景专用随机种子。
+                seed: 2
+                # 场景专用训练参数覆盖。
+                train:
+                    # 训练轮数。
+                    epoch: 25
+                    # 每卡光线batch。
+                    batch: 4096
+                    # 每条光线采样点数量。
+                    sample_numb: 1024
+                    # 是否启用occupancy mask。
+                    use_mask: false
+                    # 初始/最大学习率。
+                    lr_max: 0.0025
+                    # 最终/最小学习率。
+                    lr_min: 0.00025
+                    # 每个epoch随机采样batch数。
+                    steps_per_epoch: 1200
+                    # 验证间隔。
+                    val_every: 1
+                    # 权重保存间隔。
+                    save_every: 5
+                    # 是否保存最佳PSNR权重。
+                    save_best: true
+                    # 是否保存最后一轮权重。
+                    save_last: false
+                # 场景专用测试参数覆盖。
+                test:
+                    # 测试或demo模式加载的ckpt路径。
+                    nerf_model_name: results/train_weights/bicycle/2026-05-14-17-26-51.ckpt/bicycle-EPOCH-24-2026-05-14-17-26-51.ckpt
+                    # 测试渲染batch。
+                    batch: 2048
+
+            # bonsai场景配置。
+            bonsai:
+                # 场景专用随机种子。
+                seed: 2
+                # 场景专用训练参数覆盖。
+                train:
+                    # 训练轮数。
+                    epoch: 25
+                    # 每卡光线batch。
+                    batch: 4096
+                    # 每条光线采样点数量。
+                    sample_numb: 1024
+                    # 是否启用occupancy mask。
+                    use_mask: false
+                    # 初始/最大学习率。
+                    lr_max: 0.0025
+                    # 最终/最小学习率。
+                    lr_min: 0.00025
+                    # 每个epoch随机采样batch数。
+                    steps_per_epoch: 1200
+                    # 验证间隔。
+                    val_every: 1
+                    # 权重保存间隔。
+                    save_every: 5
+                    # 是否保存最佳PSNR权重。
+                    save_best: true
+                    # 是否保存最后一轮权重。
+                    save_last: false
+                # 场景专用测试参数覆盖。
+                test:
+                    # 测试或demo模式加载的ckpt路径。
+                    nerf_model_name: results/train_weights/bonsai/2026-05-14-17-29-24.ckpt/bonsai-EPOCH-24-2026-05-14-17-29-24.ckpt
+                    # 测试渲染batch。
+                    batch: 2048
+
+            # counter场景配置。
+            counter:
+                # 场景专用随机种子。
+                seed: 2
+                # 场景专用训练参数覆盖。
+                train:
+                    # 训练轮数。
+                    epoch: 25
+                    # 每卡光线batch。
+                    batch: 4096
+                    # 每条光线采样点数量。
+                    sample_numb: 1024
+                    # 是否启用occupancy mask。
+                    use_mask: false
+                    # 初始/最大学习率。
+                    lr_max: 0.0025
+                    # 最终/最小学习率。
+                    lr_min: 0.00025
+                    # 每个epoch随机采样batch数。
+                    steps_per_epoch: 1200
+                    # 验证间隔。
+                    val_every: 1
+                    # 权重保存间隔。
+                    save_every: 5
+                    # 是否保存最佳PSNR权重。
+                    save_best: true
+                    # 是否保存最后一轮权重。
+                    save_last: false
+                # 场景专用测试参数覆盖。
+                test:
+                    # 测试或demo模式加载的ckpt路径。
+                    nerf_model_name: results/train_weights/counter/2026-05-14-17-49-44.ckpt/counter-EPOCH-24-2026-05-14-17-49-44.ckpt
+                    # 测试渲染batch。
+                    batch: 2048
+
+            # garden场景配置。
+            garden:
+                # 场景专用训练参数覆盖。
+                train:
+                    # 训练轮数。
+                    epoch: 25
+                    # 每卡光线batch。
+                    batch: 4096
+                    # 每条光线采样点数量。
+                    sample_numb: 1024
+                    # 是否启用occupancy mask。
+                    use_mask: false
+                    # 初始/最大学习率。
+                    lr_max: 0.0025
+                    # 最终/最小学习率。
+                    lr_min: 0.00025
+                    # 每个epoch随机采样batch数。
+                    steps_per_epoch: 1200
+                    # 验证间隔。
+                    val_every: 1
+                    # 权重保存间隔。
+                    save_every: 5
+                # 场景专用测试参数覆盖。
+                test:
+                    # 测试或demo模式加载的ckpt路径。
+                    nerf_model_name: results/train_weights/garden/2026-05-14-17-53-19.ckpt/garden-EPOCH-24-2026-05-14-17-53-19.ckpt
+                    # 测试渲染batch。
+                    batch: 2048
+
+            # kitchen场景配置。
+            kitchen:
+                # 场景专用训练参数覆盖。
+                train:
+                    # 训练轮数。
+                    epoch: 25
+                    # 每卡光线batch。
+                    batch: 4096
+                    # 每条光线采样点数量。
+                    sample_numb: 1024
+                    # 是否启用occupancy mask。
+                    use_mask: false
+                    # 初始/最大学习率。
+                    lr_max: 0.0025
+                    # 最终/最小学习率。
+                    lr_min: 0.00025
+                    # 每个epoch随机采样batch数。
+                    steps_per_epoch: 1200
+                    # 验证间隔。
+                    val_every: 1
+                    # 权重保存间隔。
+                    save_every: 5
+                # 场景专用测试参数覆盖。
+                test:
+                    # 测试或demo模式加载的ckpt路径。
+                    nerf_model_name: results/train_weights/kitchen/2026-05-14-17-50-53.ckpt/kitchen-EPOCH-24-2026-05-14-17-50-53.ckpt
+                    # 测试渲染batch。
+                    batch: 2048
+
+            # room场景配置。
+            room:
+                # 场景专用训练参数覆盖。
+                train:
+                    # 训练轮数。
+                    epoch: 25
+                    # 每卡光线batch。
+                    batch: 4096
+                    # 每条光线采样点数量。
+                    sample_numb: 1024
+                    # 是否启用occupancy mask。
+                    use_mask: false
+                    # 初始/最大学习率。
+                    lr_max: 0.0025
+                    # 最终/最小学习率。
+                    lr_min: 0.00025
+                    # 每个epoch随机采样batch数。
+                    steps_per_epoch: 1200
+                    # 验证间隔。
+                    val_every: 1
+                    # 权重保存间隔。
+                    save_every: 5
+                # 场景专用测试参数覆盖。
+                test:
+                    # 测试或demo模式加载的ckpt路径。
+                    nerf_model_name: results/train_weights/room/2026-05-14-17-55-11.ckpt/room-EPOCH-24-2026-05-14-17-55-11.ckpt
+                    # 测试渲染batch。
+                    batch: 2048
+
+            # stump场景配置；远景更复杂，使用dual field和sqrt采样。
+            stump:
+                # 场景专用数据/采样参数覆盖。
+                params:
+                    # 场表示模式；stump使用近远场双hash。
+                    mip360_field_mode: dual
+                    # 深度采样分布；sqrt比linear更偏近处。
+                    mip360_sampling: sqrt
+                    # contraction训练远界；stump远景更深。
+                    contract_far: 24.0
+                    # single/dual field中的近场半径比例。
+                    contract_inner_ratio: 0.35
+                    # 不透明度正则权重；stump关闭该正则以保留细枝。
+                    opacity_mult: 0.0
+                    # distortion loss权重。
+                    dist_mult: 0.00075
+                # 场景专用训练参数覆盖。
+                train:
+                    # 训练轮数。
+                    epoch: 25
+                    # 每卡光线batch。
+                    batch: 4096
+                    # 每条光线采样点数量。
+                    sample_numb: 1024
+                    # 是否启用occupancy mask。
+                    use_mask: false
+                    # 初始/最大学习率。
+                    lr_max: 0.0025
+                    # 最终/最小学习率。
+                    lr_min: 0.00025
+                    # 每个epoch随机采样batch数。
+                    steps_per_epoch: 1200
+                    # 验证间隔。
+                    val_every: 1
+                    # 权重保存间隔。
+                    save_every: 5
+                    # 是否保存最佳PSNR权重。
+                    save_best: true
+                    # 是否保存最后一轮权重。
+                    save_last: false
+                # 场景专用测试参数覆盖。
+                test:
+                    # 测试或demo模式加载的ckpt路径。
+                    nerf_model_name: results/train_weights/stump/2026-05-14-15-10-21.ckpt/stump-EPOCH-24-2026-05-14-15-10-21.ckpt
+                    # 测试渲染batch。
+                    batch: 2048
+
+            # flowers场景配置。
+            flowers:
+                # 场景专用数据/采样参数覆盖。
+                params:
+                    # distortion loss权重。
+                    dist_mult: 0.0015
+                # 场景专用训练参数覆盖。
+                train:
+                    # 训练轮数。
+                    epoch: 25
+                    # 每卡光线batch。
+                    batch: 4096
+                    # 每条光线采样点数量。
+                    sample_numb: 1024
+                    # 是否启用occupancy mask。
+                    use_mask: false
+                    # 初始/最大学习率。
+                    lr_max: 0.0025
+                    # 最终/最小学习率。
+                    lr_min: 0.00025
+                    # 每个epoch随机采样batch数。
+                    steps_per_epoch: 1200
+                    # 验证间隔。
+                    val_every: 1
+                    # 权重保存间隔。
+                    save_every: 5
+                # 场景专用测试参数覆盖。
+                test:
+                    # 测试或demo模式加载的ckpt路径。
+                    nerf_model_name: results/train_weights/flowers/2026-05-14-17-35-49.ckpt/flowers-EPOCH-24-2026-05-14-17-35-49.ckpt
+                    # 测试渲染batch。
+                    batch: 2048
+
+            # treehill场景配置。
+            treehill:
+                # 场景专用数据/采样参数覆盖。
+                params:
+                    # distortion loss权重。
+                    dist_mult: 0.0015
+                # 场景专用训练参数覆盖。
+                train:
+                    # 训练轮数。
+                    epoch: 25
+                    # 每卡光线batch。
+                    batch: 4096
+                    # 每条光线采样点数量。
+                    sample_numb: 1024
+                    # 是否启用occupancy mask。
+                    use_mask: false
+                    # 初始/最大学习率。
+                    lr_max: 0.0025
+                    # 最终/最小学习率。
+                    lr_min: 0.00025
+                    # 每个epoch随机采样batch数。
+                    steps_per_epoch: 1200
+                    # 验证间隔。
+                    val_every: 1
+                    # 权重保存间隔。
+                    save_every: 5
+                # 场景专用测试参数覆盖。
+                test:
+                    # 测试或demo模式加载的ckpt路径。
+                    nerf_model_name: results/train_weights/treehill/2026-05-14-20-35-19.ckpt/treehill-EPOCH-24-2026-05-14-20-35-19.ckpt
+                    # 测试渲染batch。
+                    batch: 2048
+
+    # 运行设备配置。
     device:
-        dev: 'cuda'
+        # PyTorch设备字符串；通常为cuda。
+        dev: cuda
 
-    train_params:
-        epoch: 100
-        lr_max: 0.005
-        lr_min: 0.001
-        batch: 10000
-        # "cycle" 或者 "decay"
-        # cycle表示按照三角函数方式循环变换学习率
-        # decay表示学习率逐步下降
-        opt_type: 'cycle' 
-        weight_decay: 0.0004
-        sample_numb: 256
-
-    test_params:
-        # test model file
-        nerf_model_name: "/home/gaoyu/Energy_NeRF/results/train_weights/lego/2026-02-02-03-19-39.ckpt/lego-EPOCH-99-2026-02-02-03-19-39.ckpt"
-        batch: 10000
-    
-    # train/test rendering save path
+    # 输出路径配置。
     out_params:
-        root_out: './results'
-        val_path: './val_rendered'
-        test_pth: './test_rendered'
-        weight_pth: './train_weights'
-    
+        # 所有输出结果的根目录。
+        root_out: ./results
+        # 验证渲染图保存目录名。
+        val_path: ./val_rendered
+        # 测试渲染图保存目录名。
+        test_pth: ./test_rendered
+        # 训练权重保存目录名。
+        weight_pth: ./train_weights
+
+    # 日志配置。
     log_params:
-        logpath: './log'
-    
+        # 日志文件保存目录。
+        logpath: ./log
+
+    # TensorBoard配置。
     tensorboard_params:
-        tb_pth: './tensorboard'
-        # delete old files
-        del_mode: False
+        # TensorBoard事件文件保存目录。
+        tb_pth: ./tensorboard
+        # 启动TensorBoard记录时是否删除旧事件文件。
+        del_mode: false
 
-   # 注意，Alignment是独立的实验，具有独立的参数
+    # 2D Alignment独立实验配置；不影响Blender/Mip360训练。
     Alignment_params:
-        # H: Homography 或者 R: Rigid
-        align_type: "R"
-        fix_first: True
-        calib_pts: True
-        # 是否添加旋转噪声
-        add_rot: True
-        # 是否添加平移噪声
-        add_trans: False
-        # 框框的颜色
-        box_colors: [[255,0,0], [64,175,255], [147,20,255], [255,215,0], [0,255,0]]
+        # 对齐类型；R表示Rigid，H表示Homography。
+        align_type: R
+        # 是否固定第一块patch作为参考。
+        fix_first: true
+        # 是否使用标定点。
+        calib_pts: true
+        # 是否添加旋转扰动。
+        add_rot: true
+        # 是否添加平移扰动。
+        add_trans: false
+        # 可视化框颜色，格式为RGB列表。
+        box_colors: [[255, 0, 0], [64, 175, 255], [147, 20, 255], [255, 215, 0], [0, 255, 0]]
+        # patch数量。
         patch_numb: 3
+        # 标定点数量。
         calib_pts_numb: 5
+        # 2D对齐结果保存步长。
         save_step_2D: 500
+        # patch高度。
         patch_h: 250
+        # patch宽度。
         patch_w: 250
-        # 测试的step
+        # 2D对齐总优化步数。
         align_total_step: 5000
-        # 学习速率
+        # 2D对齐学习率。
         align_lr: 0.005
-        # 是否使用BARF
-        use_BARF: False
-        use_Energy: True
-        # BARF
+        # 是否启用BARF频率渐进。
+        use_BARF: false
+        # 是否启用能量控制图像。
+        use_Energy: true
+        # BARF频率渐进起始比例。
         start: 0.0
+        # BARF频率渐进结束比例。
         end: 0.6
-        # 旋转方向的噪声
-        theta_min: 0.
-        theta_max: 90.
-        # theta_min: -45.
-        # theta_max:  45.
-        # 平移方向的噪声
-        # trans_min: -0.2
-        # trans_max: +0.2
+        # 旋转扰动最小角度，单位为度。
+        theta_min: 0.0
+        # 旋转扰动最大角度，单位为度。
+        theta_max: 90.0
+        # 平移扰动最小值。
         trans_min: 0.0
+        # 平移扰动最大值。
         trans_max: 0.0
-        # SVD能量分解的函数
+        # SVD能量控制起始比例。
         svd_st: 0.0
+        # SVD能量控制结束比例。
         svd_ed: 0.5
+        # SVD高频保留比例。
         svd_fh: 0.8
-        # svd_st: 0.1
-        # svd_ed: 0.5
-        # svd_fh: 0.8
 
-# NeRF config
+# 仅保留2D Alignment使用的模型配置；NeRF模型配置已收纳到各数据集params.model中。
 model:
-    ############## proposal start ##############
-    # 列表长度表示用几轮proposal策略
-    density:
-        # 哈希网格的层数，INGP论文中的L 
-        numb_lv: 12
-        # 哈希网格中的特征宽度，INGP论文中的F 
-        dime_lv: 2
-        # 每一层的哈希网格分辨率的倍数
-        scal_lv: 2
-        # 最低层哈希表的分辨率
-        base_rs: 16
-        # 每一层哈希网格特征长度对2的对数
-        log2_sz: 24
-        # 体密度的mlp宽度
-        widt_mlp: 128
-        # 体密度的mlp深度
-        dept_mlp: 3
-
-    colors:
-        # 哈希网格的层数，INGP论文中的L
-        numb_lv: 12
-        # 哈希网格中的特征宽度，INGP论文中的F
-        dime_lv: 2
-        # 每一层的哈希网格分辨率的倍数
-        scal_lv: 2
-        # 最低层哈希表的分辨率
-        base_rs: 16
-        # 每一层哈希网格特征长度对2的对数
-        log2_sz: 24
-        # 体密度的mlp宽度
-        widt_mlp: 128
-        # 体密度的mlp深度
-        dept_mlp: 3
-        # 方向信息的的编码宽度
-        emb_freqs_dir: 5
-    
-    ############## 2D iNGP ##############
+    # 2D iNGP hash配置。
     Alignment_hash:
-        # 哈希网格的层数，INGP论文中的L
+        # hash网格层数列表；2D对齐模块按列表读取。
         num_level: [5]
-        # 哈希网格中的特征宽度，INGP论文中的F
+        # 每层hash特征维度列表。
         level_dim: [2]
-        # 每一层的哈希网格分辨率的倍数
+        # 相邻hash层分辨率倍率列表。
         level_scale: [2]
-        # 最低层哈希表的分辨率
+        # 最低层hash网格分辨率列表。
         base_resolution: [16]
-        # 每一层哈希网格特征长度对2的对数
+        # hash表大小log2列表；实际容量为2^log2_hashmap_size。
         log2_hashmap_size: [18]

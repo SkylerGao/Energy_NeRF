@@ -1,5 +1,6 @@
 import torch
 import math
+import logging
 import torch.nn as nn
 import torch.nn.functional as F
 import prettytable as pt
@@ -435,3 +436,121 @@ class Energy_SVD(object):
         E = img_scale * (delta_rot + delta_trans)
         
         return E
+
+
+class Synthetic_Energy_SVD(object):
+    def __init__(self, system_info, gt_rgbs):
+        self.system_info = system_info
+        self.train_device = self.system_info["device_type"]
+        self.svd_device = torch.device(str(self.system_info.get("svd_device", "cpu")))
+        if self.svd_device.type == "cuda" and not torch.cuda.is_available():
+            logging.info("SVD device cuda is unavailable, fallback to cpu.")
+            self.svd_device = torch.device("cpu")
+
+        self.svd_st = float(self.system_info.get("svd_st", 0.0))
+        self.svd_ed = float(self.system_info.get("svd_ed", 0.5))
+        self.svd_fh = float(self.system_info.get("svd_fh", 0.8))
+        self.keep_lv = max(0, int(self.system_info.get("svd_keep_lv", 1)))
+        self.top_lv = max(0, int(self.system_info.get("svd_top_lv", 15)))
+        self.log_x_s = float(self.system_info.get("svd_log_x_s", 0.5))
+        self.log_x_e = float(self.system_info.get("svd_log_x_e", 255.0))
+        self.log_min = math.log10(max(self.log_x_s, 1e-6))
+        self.log_max = math.log10(max(self.log_x_e, self.log_x_s + 1e-6))
+
+        self.img_h = int(self.system_info["image_h"])
+        self.img_w = int(self.system_info["image_w"])
+        gt_images = gt_rgbs.reshape(-1, self.img_h, self.img_w, 3).permute(0, 3, 1, 2).contiguous()
+        self.rank_numb = min(self.img_h, self.img_w)
+        self.keep_lv = min(self.keep_lv, self.rank_numb)
+        self.top_lv = min(self.top_lv, max(0, self.rank_numb - self.keep_lv))
+        logging.info("Building Synthetic SVD supervision: images={}, size={}x{}, device={}, keep_lv={}, top_lv={}".format(
+            gt_images.shape[0], self.img_h, self.img_w, self.svd_device, self.keep_lv, self.top_lv))
+        self.bU_all, self.bS_all, self.bVt_all = self.svd_decompose(gt_images)
+
+    def svd_decompose(self, gt_images):
+        u_list, s_list, vt_list = [], [], []
+        gt_images = gt_images.to("cpu")
+        for img_idx in range(gt_images.shape[0]):
+            cur_u, cur_s, cur_vt = [], [], []
+            for channel_idx in range(gt_images.shape[1]):
+                cur_image = gt_images[img_idx, channel_idx].to(self.svd_device)
+                u, s, vt = torch.linalg.svd(cur_image, full_matrices=False)
+                cur_u.append(u.to("cpu"))
+                cur_s.append(s.to("cpu"))
+                cur_vt.append(vt.to("cpu"))
+            u_list.append(torch.stack(cur_u, dim=0))
+            s_list.append(torch.stack(cur_s, dim=0))
+            vt_list.append(torch.stack(cur_vt, dim=0))
+        return torch.stack(u_list, dim=0), torch.stack(s_list, dim=0), torch.stack(vt_list, dim=0)
+
+    def generate_radio_weights(self, step_r):
+        step_r = float(max(0.0, min(1.0, step_r)))
+        weights = torch.zeros(self.rank_numb, dtype=torch.float32)
+        if self.keep_lv > 0:
+            weights[:self.keep_lv] = 1.0
+
+        if self.top_lv > 0:
+            denom = max(self.svd_ed - self.svd_st, 1e-6)
+            alpha = ((step_r - self.svd_st) / denom) * self.top_lv
+            rank_main = torch.arange(self.top_lv, dtype=torch.float32)
+            main_w = (1.0 - (alpha - rank_main).clamp(min=0, max=1).mul(math.pi).cos()) / 2.0
+            weights[self.keep_lv:self.keep_lv + self.top_lv] = main_w
+
+        rest_start = self.keep_lv + self.top_lv
+        if rest_start < self.rank_numb and weights[:rest_start].sum() >= rest_start:
+            denom = max(self.svd_fh - self.svd_ed, 1e-6)
+            noise_w = (step_r - self.svd_ed) / denom
+            log_noise_inx = noise_w * (self.log_x_e - self.log_x_s) + self.log_x_s
+            log_noise_inx = max(log_noise_inx, 1e-6)
+            log_noise_w = math.log10(log_noise_inx)
+            noise_w = (log_noise_w - self.log_min) / max(self.log_max - self.log_min, 1e-6)
+            weights[rest_start:] = float(max(0.0, min(1.0, noise_w)))
+        return weights.clamp(0.0, 1.0)
+
+    def sample_rgbs(self, image_ids, pixel_ids, step_r, out_device):
+        image_ids = image_ids.detach().long().cpu()
+        pixel_ids = pixel_ids.detach().long().cpu()
+        valid = (image_ids >= 0) & (image_ids < self.bS_all.shape[0])
+        pixel_ids = pixel_ids.clamp(0, self.img_h * self.img_w - 1)
+        rows = torch.div(pixel_ids, self.img_w, rounding_mode="floor")
+        cols = pixel_ids.remainder(self.img_w)
+
+        out = torch.zeros((image_ids.shape[0], 3), dtype=torch.float32)
+        if valid.any():
+            weights = self.generate_radio_weights(step_r)
+            ids = image_ids[valid]
+            valid_rows = rows[valid]
+            valid_cols = cols[valid]
+            for channel_idx in range(3):
+                u = self.bU_all[ids, channel_idx, valid_rows, :]
+                s = self.bS_all[ids, channel_idx, :]
+                vt = self.bVt_all[ids, channel_idx, :, valid_cols]
+                out[valid, channel_idx] = (u * s * vt * weights[None, :]).sum(dim=-1)
+        return out.clamp(0.0, 1.0).to(out_device)
+
+    def control_image(self, gt_image, step_r):
+        gt_image = gt_image.detach().to("cpu").float()
+        if gt_image.dim() != 3:
+            raise ValueError("gt_image must be [3, H, W] or [H, W, 3].")
+        if gt_image.shape[0] != 3 and gt_image.shape[-1] == 3:
+            gt_image = gt_image.permute(2, 0, 1).contiguous()
+
+        rank_numb = min(gt_image.shape[-2], gt_image.shape[-1])
+        base_weights = self.generate_radio_weights(step_r)
+        if base_weights.shape[0] != rank_numb:
+            weights = torch.zeros(rank_numb, dtype=torch.float32)
+            copy_numb = min(rank_numb, base_weights.shape[0])
+            weights[:copy_numb] = base_weights[:copy_numb]
+            if rank_numb > base_weights.shape[0] and base_weights.numel() > 0:
+                weights[base_weights.shape[0]:] = base_weights[-1]
+        else:
+            weights = base_weights
+
+        control_channels = []
+        for channel_idx in range(3):
+            cur_image = gt_image[channel_idx].to(self.svd_device)
+            u, s, vt = torch.linalg.svd(cur_image, full_matrices=False)
+            cur_weights = weights.to(self.svd_device)
+            channel = (u * (s * cur_weights)[None, :]) @ vt
+            control_channels.append(channel.to("cpu"))
+        return torch.stack(control_channels, dim=0).clamp(0.0, 1.0)

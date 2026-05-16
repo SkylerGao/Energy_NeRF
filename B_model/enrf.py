@@ -18,14 +18,18 @@ import torchvision.transforms.functional as torchvision_F
 from torch_scatter import segment_coo, scatter_max
 from torchvision import transforms
 from pathlib import Path
+from matplotlib.lines import Line2D
 from mpl_toolkits.mplot3d import Axes3D
 from B_utils import Patch_Func
+from B_utils import Visual_All_Data
+from B_utils.vggt_pose import load_aligned_vggt_poses
 
 from .mlp import Dens_MLP, RGB_MLP
 from .hash import Dens_Grids, RGB_Grids, GridEncoder2D, Dens_Mask
 from .render import Dense2Alpha_Custom_Flow
 from .render import Alpha2Weight_Custom_Flow
 from .external.pohsun_ssim import pytorch_ssim
+from .camera_pose import LearnableCameraPose
 
 # ENRF方法
 class ENRF(nn.Module):
@@ -79,6 +83,15 @@ class ENRF(nn.Module):
         self.contract_inner_ratio = min(max(self.contract_inner_ratio, 0.05), 0.95)
         self.run_tag = str(self.sys_param.get("run_tag", "")).strip()
         self.mip360_sampling = str(self.sys_param.get("mip360_sampling", "linear"))
+        self.learnable_camera_pose = bool(self.sys_param.get("learnable_camera_pose", False))
+        self.pose_lr_rot = float(self.sys_param.get("pose_lr_rot", self.sys_param.get("opt_lr_max", 1e-3)))
+        self.pose_lr_trans = float(self.sys_param.get("pose_lr_trans", self.sys_param.get("opt_lr_max", 1e-3)))
+        legacy_pose_noise = float(self.sys_param.get("pose_init_noise", 0.0))
+        self.pose_rot_init_noise = float(self.sys_param.get("pose_rot_init_noise", legacy_pose_noise))
+        self.pose_trans_init_noise = float(self.sys_param.get("pose_trans_init_noise", legacy_pose_noise))
+        self.pose_vis_scale = float(self.sys_param.get("pose_vis_scale", 1.0))
+        self.anchor_camera_numb = max(0, int(self.sys_param.get("anchor_camera_numb", 0)))
+        self.pose_init_source = str(self.sys_param.get("pose_init_source", "gt_noise")).lower()
         self.mip360_proposal_samples = int(self.sys_param.get("mip360_proposal_samples",
                                                               max(64, self.sample_numbs // 3)))
         if self.run_tag:
@@ -110,6 +123,30 @@ class ENRF(nn.Module):
         self.alpha2weight = Alpha2Weight_Custom_Flow().apply
         # 占用网格蒙版
         self.mask_cache = Dens_Mask(self.sys_param) if self.use_mask else None
+        self.camera_pose = None
+        if self.learnable_camera_pose:
+            train_c2w = self.sys_param.get("train_c2w", None)
+            if train_c2w is None:
+                raise ValueError("learnable_camera_pose=True requires train_c2w from dataset.")
+            init_c2w = self.load_initial_camera_poses(train_c2w)
+            rot_init_noise = self.pose_rot_init_noise
+            trans_init_noise = self.pose_trans_init_noise
+            if self.pose_init_source == "vggt" and not bool(self.sys_param.get("vggt_add_init_noise", False)):
+                rot_init_noise = 0.0
+                trans_init_noise = 0.0
+            self.camera_pose = LearnableCameraPose(
+                init_c2w,
+                self.device,
+                rot_init_noise=rot_init_noise,
+                trans_init_noise=trans_init_noise,
+                anchor_camera_ids=self.select_anchor_camera_ids(len(train_c2w)),
+                reference_c2w=train_c2w)
+            logging.info("Learnable camera pose enabled: {} train cameras, init source: {}".format(
+                int(self.sys_param.get("train_camera_numb", len(train_c2w))),
+                self.pose_init_source))
+            if self.camera_pose.anchor_camera_ids.numel() > 0:
+                logging.info("Anchor cameras fixed to GT pose: {}".format(
+                    self.camera_pose.anchor_camera_ids.detach().cpu().tolist()))
         
         #################### 测试 ######################
         # Sparse sampling is generated per ray in sample_intervals().
@@ -130,6 +167,7 @@ class ENRF(nn.Module):
         batch = batch.to(self.device)
         rays_d = batch[..., 0:3]
         rays_o = batch[..., 3:6]
+        rays_o, rays_d = self.maybe_adjust_rays_with_camera_pose(batch, rays_o, rays_d)
         outputs = {}
 
         if self.use_contraction and self.mip360_sampling == "hierarchical":
@@ -153,7 +191,8 @@ class ENRF(nn.Module):
             ray_id = ray_id[mask]
             step_id = step_id[mask]
             z_vals  = z_vals[mask]
-            delta_vals = delta_vals[mask]
+            if delta_vals is not None:
+                delta_vals = delta_vals[mask]
 
         dense_enc, rgb_enc = self.encode_points(xyz_pts, hash_xyz_pts)
         # [X, 1]
@@ -194,8 +233,9 @@ class ENRF(nn.Module):
         outputs["dist_nrays"]   = cur_batch
         outputs["opacity"]      = 1.0 - alphainv_last
                      
-        if batch.shape[-1] >= 12:
+        if self.batch_has_rgb(batch):
             outputs["gt_rgbs"] = batch[..., 9:12]
+            
         outputs["pd_rgbs"] = rgb_final
         
         return outputs
@@ -289,9 +329,158 @@ class ENRF(nn.Module):
             "coarse_pd_rgbs": coarse_rgb,
             "pd_rgbs": rgb_final,
         }
-        if batch.shape[-1] >= 12:
+        if self.batch_has_rgb(batch):
             outputs["gt_rgbs"] = batch[..., 9:12]
         return outputs
+
+    def get_optimizer_param_groups(self, base_lr):
+        if self.camera_pose is None:
+            return [{"params": list(self.parameters()), "lr": base_lr, "name": "nerf"}]
+
+        nerf_params = []
+        pose_params = set(self.camera_pose.parameters())
+        for param in self.parameters():
+            if param not in pose_params:
+                nerf_params.append(param)
+
+        groups = [{"params": nerf_params, "lr": base_lr, "lr_scale": 1.0, "name": "nerf"}]
+        groups.append({"params": [self.camera_pose.cam_rot_delta],
+                       "lr": self.pose_lr_rot,
+                       "lr_scale": self.pose_lr_rot / base_lr,
+                       "name": "cam_rot_delta"})
+        groups.append({"params": [self.camera_pose.cam_trans_delta],
+                       "lr": self.pose_lr_trans,
+                       "lr_scale": self.pose_lr_trans / base_lr,
+                       "name": "cam_trans_delta"})
+        return groups
+
+    def batch_has_rgb(self, batch):
+        if self.learnable_camera_pose:
+            return batch.shape[-1] >= 16
+        return batch.shape[-1] >= 12
+
+    def select_anchor_camera_ids(self, train_camera_numb):
+        anchor_numb = min(self.anchor_camera_numb, int(train_camera_numb))
+        if anchor_numb <= 0:
+            return torch.empty(0, dtype=torch.long)
+        generator = torch.Generator(device="cpu")
+        generator.manual_seed(int(self.sys_param.get("seed", 0)) + 20260515)
+        anchor_ids = torch.randperm(int(train_camera_numb), generator=generator)[:anchor_numb]
+        return torch.sort(anchor_ids).values
+
+    def load_initial_camera_poses(self, train_c2w):
+        if self.pose_init_source in ("gt", "gt_noise", "noise"):
+            return train_c2w
+        if self.pose_init_source == "vggt":
+            return load_aligned_vggt_poses(self.sys_param, train_c2w).to(torch.float32)
+        raise ValueError("Unsupported pose_init_source: {}".format(self.pose_init_source))
+
+    def maybe_adjust_rays_with_camera_pose(self, batch, rays_o, rays_d):
+        if self.camera_pose is None or batch.shape[-1] < 16:
+            return rays_o, rays_d
+        cam_ids = batch[..., 12].long()
+        valid = cam_ids >= 0
+        if not torch.any(valid):
+            return rays_o, rays_d
+
+        rays_o_new = rays_o.clone()
+        rays_d_new = rays_d.clone()
+        adj_rays_d, adj_rays_o = self.camera_pose(cam_ids[valid], batch[..., 13:16][valid])
+        rays_d_new[valid] = adj_rays_d
+        rays_o_new[valid] = adj_rays_o
+        return rays_o_new, rays_d_new
+
+    @torch.no_grad()
+    def camera_pose_errors(self):
+        if self.camera_pose is None:
+            return 0.0, 0.0
+
+        gt_c2w = self.camera_pose.reference_c2w
+        pd_c2w = self.camera_pose.adjusted_c2w()
+        rel_rot = pd_c2w[:, :3, :3] @ gt_c2w[:, :3, :3].transpose(-1, -2)
+        trace = rel_rot.diagonal(offset=0, dim1=-1, dim2=-2).sum(dim=-1)
+        rot_cos = ((trace - 1.0) * 0.5).clamp(-1.0, 1.0)
+        rot_err_deg = torch.rad2deg(torch.acos(rot_cos)).mean()
+        trans_err = torch.linalg.norm(pd_c2w[:, :3, 3] - gt_c2w[:, :3, 3], dim=-1).mean()
+        return float(rot_err_deg.detach().cpu()), float(trans_err.detach().cpu())
+
+    @torch.no_grad()
+    def save_camera_pose_compare(self, epoch):
+        if self.camera_pose is None:
+            return None
+
+        was_training = self.training
+        self.eval()
+        gt_c2w = self.camera_pose.reference_c2w.detach().cpu()
+        pd_c2w = self.camera_pose.adjusted_c2w().detach().cpu()
+        anchor_ids = self.camera_pose.anchor_camera_ids.detach().cpu()
+        pose_ids = torch.arange(gt_c2w.shape[0], dtype=torch.long)
+        if anchor_ids.numel() > 0:
+            anchor_mask = torch.zeros(gt_c2w.shape[0], dtype=torch.bool)
+            anchor_mask[anchor_ids] = True
+            optim_ids = pose_ids[~anchor_mask]
+        else:
+            optim_ids = pose_ids
+
+        save_dir = os.path.join(Path(self.val_img_pth),
+                                Path(self.run_name + "_" + self.nowtime),
+                                Path("camera_pose"))
+        os.makedirs(save_dir, exist_ok=True)
+        save_path = os.path.join(Path(save_dir), Path("Epoch_{}_pose_compare.png".format(epoch)))
+
+        vis_tools = Visual_All_Data(backend="matplotlib")
+        title = "{} camera pose compare - epoch {}".format(self.run_name, epoch)
+        if optim_ids.numel() > 0:
+            vis_window = vis_tools.draw_c2w_in_space(
+                gt_c2w[optim_ids],
+                scale=self.pose_vis_scale,
+                cam_color=(0.72, 0.16, 0.72),
+                show_axis=False,
+                title=title)
+            fig, ax = vis_tools.draw_c2w_in_space(
+                pd_c2w[optim_ids],
+                scale=self.pose_vis_scale,
+                cam_color=(0.0, 0.55, 0.70),
+                show_window=vis_window,
+                show_axis=False)
+        else:
+            vis_window = None
+            fig = None
+            ax = None
+        if anchor_ids.numel() > 0:
+            fig, ax = vis_tools.draw_c2w_in_space(
+                gt_c2w[anchor_ids],
+                scale=self.pose_vis_scale * 1.15,
+                cam_color=(0.90, 0.05, 0.05),
+                show_window=vis_window,
+                show_axis=False,
+                title=title if vis_window is None else None)
+
+        legend_handles = []
+        if optim_ids.numel() > 0:
+            legend_handles.extend([
+                Line2D([0], [0], color=(0.72, 0.16, 0.72), lw=2, label="GT pose"),
+                Line2D([0], [0], color=(0.0, 0.55, 0.70), lw=2, label="Optimized pose"),
+            ])
+        if anchor_ids.numel() > 0:
+            legend_handles.append(
+                Line2D([0], [0], color=(0.90, 0.05, 0.05), lw=2, label="Anchor pose"))
+        ax.legend(handles=legend_handles, loc="upper right")
+        self.set_pose_compare_axes_from_gt(ax, gt_c2w)
+        fig.savefig(save_path, dpi=200, bbox_inches="tight", facecolor=fig.get_facecolor())
+        plt.close(fig)
+
+        if was_training:
+            self.train()
+
+        logging.info("保存相机位姿对比图:{}".format(save_path))
+        return save_path
+
+    def set_pose_compare_axes_from_gt(self, ax, gt_c2w):
+        ax.set_xlim(-1.0, 1.0)
+        ax.set_ylim(-1.0, 1.0)
+        ax.set_zlim(-1.0, 1.0)
+        ax.set_box_aspect((1, 1, 1))
 
     def encode_points(self, xyz_pts, hash_xyz_pts):
         if not self.use_dual_mip360_field:
@@ -651,7 +840,7 @@ class ENRF(nn.Module):
     
     @torch.no_grad()
     # inputs_data是个存了图片数据的列表
-    def render_image(self, inputs_data, step_r, epoch, mode, idx=None, split_name=None):
+    def render_image(self, inputs_data, step_r, epoch, mode, idx=None, split_name=None, energy_tool=None):
         logging.info("渲染图片中...")
         was_training = self.training
         self.eval()
@@ -701,8 +890,9 @@ class ENRF(nn.Module):
             pd_img_path = os.path.join(Path(img_path), Path("PD_images_"+ str(epoch) + "_" + str(cur_idx) + "_pd.png"))
 
         os.makedirs(img_path, exist_ok=True)
-        transforms.ToPILImage()(rgb_img).convert("RGB").save(pd_img_path)
-        logging.info("保存渲染图片:{}".format("epoch_"+ str(epoch) + "_pd.png"))
+        if mode == 1:
+            transforms.ToPILImage()(rgb_img).convert("RGB").save(pd_img_path)
+            logging.info("保存渲染图片:{}".format("PD_images_"+ str(epoch) + "_" + str(cur_idx) + "_pd.png"))
         
         psnr_score, lpips_score, ssim_score = 0.0, 0.0, 0.0
 
@@ -712,20 +902,32 @@ class ENRF(nn.Module):
             gt_rgb_img = gt_rgb_img.permute(2, 0, 1) # (3, H, W)
             
             if mode == 0:
-                gt_img_path = os.path.join(Path(img_path), Path("Epoch_"+ str(epoch) + "_" + str(cur_idx) + "_gt.png"))
+                gt_img_path = os.path.join(Path(img_path), Path("Epoch_"+ str(epoch) + "_" + str(cur_idx) + "_compare.png"))
             else:
                 gt_img_path = os.path.join(Path(img_path), Path("GT_images_"+ str(epoch) + "_" + str(cur_idx) + "_gt.png"))
             
             os.makedirs(img_path, exist_ok=True)
-            transforms.ToPILImage()(gt_rgb_img).convert("RGB").save(gt_img_path)
+            if mode == 0:
+                if energy_tool is not None:
+                    energy_rgb_img = energy_tool.control_image(gt_rgb_img, step_r)
+                else:
+                    energy_rgb_img = gt_rgb_img
+                gt_save_img = torch.cat([gt_rgb_img, energy_rgb_img, rgb_img], dim=-1)
+            else:
+                gt_save_img = gt_rgb_img
+            transforms.ToPILImage()(gt_save_img.clamp(0.0, 1.0)).convert("RGB").save(gt_img_path)
+            logging.info("保存验证对比图:{}".format(gt_img_path))
             psnr_score = self.psnr_score(rgb_img, gt_rgb_img)
-            if self.sys_param.get("full_eval_metrics", False):
+            if mode == 0 or self.sys_param.get("full_eval_metrics", False):
                 lpips_score = self.lpips_score(rgb_img, gt_rgb_img)
                 ssim_score = self.ssim_score(rgb_img, gt_rgb_img)
 
             logging.info("评估结果_PSNR:{}".format(psnr_score))
             logging.info("评估结果_LPIPS:{}".format(lpips_score))
             logging.info("评估结果_SSIM:{}".format(ssim_score))
+        elif mode == 0:
+            transforms.ToPILImage()(rgb_img).convert("RGB").save(pd_img_path)
+            logging.info("保存渲染图片:{}".format("epoch_"+ str(epoch) + "_pd.png"))
 
         if was_training:
             self.train()

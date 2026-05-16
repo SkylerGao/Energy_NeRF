@@ -42,12 +42,12 @@ class Blender(object):
         # rays_o:[100/200, 640000, 3]
         # radii: [100/200, 640000, 1]
         # img_plane:[100/200, 640000, 2]
-        self.rays_d_train, self.rays_o_train, self.radii_train, self.img_plane_train = self.get_rays_from_dict(self.dict_train)
-        self.rays_d_val,   self.rays_o_val,   self.radii_val,   self.img_plane_val   = self.get_rays_from_dict(self.dict_val)
+        self.rays_d_train, self.rays_o_train, self.radii_train, self.img_plane_train, self.cam_pts_train = self.get_rays_from_dict(self.dict_train)
+        self.rays_d_val,   self.rays_o_val,   self.radii_val,   self.img_plane_val,   self.cam_pts_val   = self.get_rays_from_dict(self.dict_val)
         if self.mode == 1:
-            self.rays_d_test, self.rays_o_test, self.radii_test, self.img_plane_test = self.get_rays_from_dict(self.dict_test)
+            self.rays_d_test, self.rays_o_test, self.radii_test, self.img_plane_test, self.cam_pts_test = self.get_rays_from_dict(self.dict_test)
         else:
-            self.rays_d_test, self.rays_o_test, self.radii_test, self.img_plane_test = None, None, None, None
+            self.rays_d_test, self.rays_o_test, self.radii_test, self.img_plane_test, self.cam_pts_test = None, None, None, None, None
         # rgbs:[100(train, val)/200(test), 640000, 3]
         self.rgbs_train, self.rgbs_val, self.rgbs_test = self.dict_train["rgbs"], self.dict_val["rgbs"], self.dict_test["rgbs"]
 
@@ -95,21 +95,24 @@ class Blender(object):
         # train_numb:100
         # train_h:800
         # train_w:800
-        dict_train = dict(rgbs=rgbs_train, c2w=pose_train, intr=intr_train, intr_inv=intr_train_inv, numb=train_numb, img_h=train_h, img_w=train_w)
+        train_names = [Path(path).name for path in img_pth_train]
+        dict_train = dict(rgbs=rgbs_train, c2w=pose_train, intr=intr_train, intr_inv=intr_train_inv, numb=train_numb, img_h=train_h, img_w=train_w, names=train_names)
         # rgbs:[100, 800X800, 3]
         # c2w:[100, 4, 4]
         # intr:[100, 3, 3]
         # val_numb:100
         # val_h:800
         # val_w:800
-        dict_val   = dict(rgbs=rgbs_val, c2w=pose_val, intr=intr_val, intr_inv=intr_val_inv, numb=val_numb, img_h=val_h, img_w=val_w)
+        val_names = [Path(path).name for path in img_pth_val]
+        dict_val   = dict(rgbs=rgbs_val, c2w=pose_val, intr=intr_val, intr_inv=intr_val_inv, numb=val_numb, img_h=val_h, img_w=val_w, names=val_names)
         # rgbs:[200, 800X800, 3]
         # c2w:[200, 4, 4]
         # intr:[200, 3, 3]
         # test_numb:200
         # test_h:800
         # test_w:800
-        dict_test  = dict(rgbs=rgbs_test, c2w=pose_test, intr=intr_test, intr_inv=intr_test_inv, numb=test_numb, img_h=test_h, img_w=test_w)
+        test_names = [Path(path).name for path in img_pth_test]
+        dict_test  = dict(rgbs=rgbs_test, c2w=pose_test, intr=intr_test, intr_inv=intr_test_inv, numb=test_numb, img_h=test_h, img_w=test_w, names=test_names)
 
         return dict_train, dict_val, dict_test, train_h, train_w
         
@@ -245,7 +248,7 @@ class Blender(object):
         # 图像坐标系中,像素的坐标,对应的Z轴等于1
         img_plane = cam_cord[..., :2]        
 
-        return rays_d, rays_o, radii, img_plane
+        return rays_d, rays_o, radii, img_plane, cam_cord
 
     # [Batch, HW, 2]->[Batch, HW, 3]
     def pix2hom(self, pixel_cord):
@@ -346,6 +349,4 @@ class Blender(object):
         transform_mat = torch.diag(torch.tensor([scale_factor] * 3 + [1])) @ transform_mat
         
         return poses_recentered, transform_mat, float(scale_factor)
-
-
 

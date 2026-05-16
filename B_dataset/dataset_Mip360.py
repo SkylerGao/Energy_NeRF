@@ -35,11 +35,11 @@ class Mipnerf360(object):
         # 读取数据
         self.dict_train, self.dict_val, self.dict_test, self.img_h, self.img_w = self.load_Mipnerf360_data_info()
         
-        self.rays_d_train, self.rays_o_train, self.radii_train, self.img_plane_train = self.get_rays_from_dict(self.dict_train)
-        self.rays_d_val,   self.rays_o_val,   self.radii_val,   self.img_plane_val   = self.get_rays_from_dict(self.dict_val)
-        self.rays_d_test,  self.rays_o_test,  self.radii_test,  self.img_plane_test  = self.get_rays_from_dict(self.dict_test)
+        self.rays_d_train, self.rays_o_train, self.radii_train, self.img_plane_train, self.cam_pts_train = self.get_rays_from_dict(self.dict_train)
+        self.rays_d_val,   self.rays_o_val,   self.radii_val,   self.img_plane_val,   self.cam_pts_val   = self.get_rays_from_dict(self.dict_val)
+        self.rays_d_test,  self.rays_o_test,  self.radii_test,  self.img_plane_test,  self.cam_pts_test  = self.get_rays_from_dict(self.dict_test)
         if hasattr(self, "dict_test_path"):
-            self.rays_d_test_path, self.rays_o_test_path, self.radii_test_path, self.img_plane_test_path = self.get_rays_from_dict(self.dict_test_path)
+            self.rays_d_test_path, self.rays_o_test_path, self.radii_test_path, self.img_plane_test_path, self.cam_pts_test_path = self.get_rays_from_dict(self.dict_test_path)
         # rgbs:[100(train, val)/200(test), 640000, 3]
         self.rgbs_train, self.rgbs_val, self.rgbs_test = self.dict_train["rgbs"], self.dict_val["rgbs"], self.dict_test["rgbs"]        
         
@@ -527,7 +527,7 @@ class Mipnerf360(object):
         # 图像坐标系中,像素的坐标,对应的Z轴等于1
         img_plane = cam_cord[..., :2]        
 
-        return rays_d, rays_o, radii, img_plane
+        return rays_d, rays_o, radii, img_plane, filp_cam_cord
 
     # [Batch, HW, 2]->[Batch, HW, 3]
     def pix2hom(self, pixel_cord):

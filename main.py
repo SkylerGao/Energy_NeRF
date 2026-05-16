@@ -2,11 +2,11 @@ import argparse
 import logging
 import torch
 import random
-import setproctitle
 import torch.distributed as dist
 
 import numpy as np 
 import torch.nn as nn
+import prettytable as pt
 
 from pathlib import Path
 from tqdm import tqdm
@@ -18,8 +18,81 @@ from B_utils import get_rank
 from B_model import ENRF, ENRF_2D
 from B_model import Loss_function
 from B_model import Create_optimizer, RAdam
-from B_model import Energy_SVD
+from B_model import Energy_SVD, Synthetic_Energy_SVD
 from torch.utils.tensorboard import SummaryWriter
+
+try:
+    import setproctitle
+except ImportError:
+    setproctitle = None
+
+
+def describe_pose_training_status(sys_param):
+    if int(sys_param.get("mode", 0)) == 2:
+        return "2D图像位姿对齐优化"
+
+    if not bool(sys_param.get("learnable_camera_pose", False)):
+        return "真值位姿固定训练"
+
+    pose_source = str(sys_param.get("pose_init_source", "gt_noise")).lower()
+    if pose_source == "vggt":
+        return "VGGT初始位姿联合优化"
+    if pose_source in ("gt", "gt_noise", "noise"):
+        rot_noise = float(sys_param.get("pose_rot_init_noise", sys_param.get("pose_init_noise", 0.0)))
+        trans_noise = float(sys_param.get("pose_trans_init_noise", sys_param.get("pose_init_noise", 0.0)))
+        if rot_noise == 0.0 and trans_noise == 0.0:
+            return "GT初始位姿联合优化"
+        return "GT+NOISE初始位姿联合优化"
+    return "{}初始位姿联合优化".format(pose_source.upper())
+
+
+def describe_energy_status(sys_param):
+    if int(sys_param.get("mode", 0)) == 2:
+        return "开启" if bool(sys_param.get("use_Energy", False)) else "关闭"
+    if sys_param.get("data_type") == "Blender":
+        return "开启" if bool(sys_param.get("use_energy_supervision", False)) else "关闭"
+    return "关闭"
+
+
+def log_training_status_banner(sys_param):
+    if get_rank() != 0:
+        return
+
+    pose_status = describe_pose_training_status(sys_param)
+    energy_status = describe_energy_status(sys_param)
+    mode_names = {0: "训练", 1: "测试/渲染", 2: "2D对齐"}
+    rows = [
+        ("运行模式", mode_names.get(int(sys_param.get("mode", 0)), "未知")),
+        ("数据集", "{} / {}".format(sys_param.get("data_type", "Unknown"), sys_param.get("data_name", "Unknown"))),
+        ("位姿状态", pose_status),
+        ("Energy策略", energy_status),
+    ]
+
+    if bool(sys_param.get("learnable_camera_pose", False)):
+        rows.extend([
+            ("锚点相机数量", sys_param.get("anchor_camera_numb", 0)),
+            ("位姿学习率", "rot={}, trans={}".format(sys_param.get("pose_lr_rot"), sys_param.get("pose_lr_trans"))),
+        ])
+        if str(sys_param.get("pose_init_source", "")).lower() == "vggt":
+            rows.extend([
+                ("VGGT对齐相机", sys_param.get("vggt_align_camera_id", 0)),
+                ("VGGT尺度", sys_param.get("vggt_align_scale", "auto")),
+            ])
+
+    if sys_param.get("data_type") == "Blender":
+        rows.append(("SVD设备", sys_param.get("svd_device", "cpu") if energy_status == "开启" else "未启用"))
+
+    table = pt.PrettyTable()
+    table.field_names = ["项目", "当前训练状态"]
+    table.align["项目"] = "l"
+    table.align["当前训练状态"] = "l"
+    for item, value in rows:
+        table.add_row([item, value])
+
+    logging.info("\n{}\n{}\n{}\n".format(
+        "=" * 72,
+        table,
+        "=" * 72))
 
 
 class Model_Engine(object):
@@ -40,6 +113,11 @@ class Model_Engine(object):
             self.save_last = bool(self.sys_param.get("save_last", True))
             self.save_best = bool(self.sys_param.get("save_best", False))
             self.best_psnr = -float("inf")
+            self.synthetic_energy_tool = None
+            if self.data_type == "Blender" and bool(self.sys_param.get("use_energy_supervision", False)):
+                self.synthetic_energy_tool = Synthetic_Energy_SVD(
+                    self.sys_param,
+                    self.dataset.cur_dataset.dict_train["rgbs"])
             self.loader = Data_loader(self.dataset, self.sys_param)
             # 损失函数
             self.loss_func = Loss_function(self.sys_param)
@@ -84,6 +162,8 @@ class Model_Engine(object):
         cur_step = 0
         each_epoch_step = len(train_loader)
         total_step = self.total_epoch*each_epoch_step
+        if get_rank() == 0:
+            self.cur_model.save_camera_pose_compare("init")
         # 开始训练
         for epoch in range(self.total_epoch):
             with tqdm(total = each_epoch_step, 
@@ -97,6 +177,8 @@ class Model_Engine(object):
 
                 for step, data in enumerate(train_loader):
                     cur_ratio = cur_step/total_step
+                    if self.synthetic_energy_tool is not None:
+                        data = self.apply_synthetic_energy_supervision(data, cur_ratio)
                     self.optimizer.zero_grad()
                     # 计算输出
                     outputs = self.train_model_ref(data, epoch, cur_step, should_show)
@@ -126,10 +208,31 @@ class Model_Engine(object):
                 if self.sys_param.get("distributed", False):
                     dist.barrier()
                 if should_validate and get_rank() == 0:
-                    psnr_scores, _, _ = self.cur_model.render_image(self.dataset.iter_val, cur_ratio, epoch, self.mode_numb, idx=0)
-                    psnr_scores = float(psnr_scores)
+                    psnr_scores, lpips_scores, ssim_scores = self.cur_model.render_image(
+                        self.dataset.iter_val,
+                        cur_ratio,
+                        epoch,
+                        self.mode_numb,
+                        idx=0,
+                        energy_tool=self.synthetic_energy_tool)
+                    self.cur_model.save_camera_pose_compare(epoch)
+                    psnr_scores = self.metric_to_float(psnr_scores)
+                    lpips_scores = self.metric_to_float(lpips_scores)
+                    ssim_scores = self.metric_to_float(ssim_scores)
+                    rot_err_deg, trans_err = self.cur_model.camera_pose_errors()
+                    self.print_validation_table(
+                        epoch,
+                        rot_err_deg,
+                        trans_err,
+                        psnr_scores,
+                        ssim_scores,
+                        lpips_scores)
                     if self.tblogger is not None:
                         self.tblogger.add_scalar("Metric/PSNR", psnr_scores, epoch)
+                        self.tblogger.add_scalar("Metric/SSIM", ssim_scores, epoch)
+                        self.tblogger.add_scalar("Metric/LPIPS", lpips_scores, epoch)
+                        self.tblogger.add_scalar("Metric/Pose_Rot_Error_Deg", rot_err_deg, epoch)
+                        self.tblogger.add_scalar("Metric/Pose_Trans_Error", trans_err, epoch)
 
                 is_last_epoch = epoch == self.total_epoch - 1
                 should_save = (self.save_every > 0 and ((epoch + 1) % self.save_every == 0)) or (self.save_last and is_last_epoch)
@@ -141,6 +244,45 @@ class Model_Engine(object):
                     self.cur_model.save_model(self.cur_model, epoch)
                 if self.sys_param.get("distributed", False):
                     dist.barrier()
+
+    def apply_synthetic_energy_supervision(self, data, cur_ratio):
+        image_col = self.sys_param.get("energy_image_idx_col", None)
+        pixel_col = self.sys_param.get("energy_pixel_idx_col", None)
+        if image_col is None or pixel_col is None:
+            return data
+        data = data.clone()
+        control_rgbs = self.synthetic_energy_tool.sample_rgbs(
+            data[..., int(image_col)],
+            data[..., int(pixel_col)],
+            cur_ratio,
+            data.device)
+        data[..., 9:12] = control_rgbs
+        return data
+
+    def metric_to_float(self, value):
+        if torch.is_tensor(value):
+            return float(value.detach().cpu())
+        return float(value)
+
+    def print_validation_table(self, epoch, rot_err_deg, trans_err, psnr_score, ssim_score, lpips_score):
+        table = pt.PrettyTable()
+        table.field_names = [
+            "Epoch",
+            "RotErr(deg)",
+            "TransErr",
+            "PSNR",
+            "SSIM",
+            "LPIPS"]
+        table.add_row([
+            int(epoch),
+            "{:.6f}".format(rot_err_deg),
+            "{:.6f}".format(trans_err),
+            "{:.4f}".format(psnr_score),
+            "{:.4f}".format(ssim_score),
+            "{:.4f}".format(lpips_score)])
+        logging.info("\n{}".format(table))
+        if bool(self.sys_param.get("log", False)):
+            print(table)
 
     # 前向测试
     @torch.no_grad()            
@@ -246,7 +388,8 @@ class Model_Engine(object):
         torch.save(self.loss_tensor, Path("/home/gaoyu/Energy_NeRF/results/cat") / "loss.pt")
         
 if __name__ == "__main__":
-    setproctitle.setproctitle("GaoYu's Works")
+    if setproctitle is not None:
+        setproctitle.setproctitle("GaoYu's Works")
     # torch.autograd.set_detect_anomaly(True)
 
     parser = argparse.ArgumentParser()
@@ -273,6 +416,7 @@ if __name__ == "__main__":
 
     config_info = Load_config(args)
     sys_param = config_info.system_info
+    log_training_status_banner(sys_param)
     logging.info("System Parameters:\n {} \n".format(sys_param))
     # fix seed for reproduction
     seed = sys_param["seed"] + get_rank()
